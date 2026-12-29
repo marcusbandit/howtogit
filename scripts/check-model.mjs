@@ -551,6 +551,29 @@ ok((() => { try { G.readWorkflow("jobs:\n  a:\n    runs-on: x\n    steps:\n     
   eq([you(w2).branch, w2.repos.you.branches.notes !== undefined, you(w2).work["notes.txt"].includes("Not saved yet.")], ["notes", true, true], "the local branch and its edits stay");
 }
 
+/* ------------------------------------------- reset, revert, --source */
+{
+  const w3 = team(), d = () => you(w3), notes = () => d().work["notes.txt"];
+  const before = notes(), at = () => w3.repos.you.branches.main, start = at();
+  const write = (line) => { edit(d(), "notes.txt", (s) => `${s}${line}\n`); sh(w3, "you", `git commit -am "Add ${line}"`); };
+  write("one"); const one = at();
+  write("two"); const both = notes();
+  sh(w3, "you", "git reset --soft HEAD~1");
+  eq([at(), notes(), d().index["notes.txt"]], [one, both, both], "reset --soft takes the commit back and leaves the change staged");
+  sh(w3, "you", 'git commit -m "Add two"');
+  sh(w3, "you", "git reset HEAD~1");
+  eq([at(), notes(), d().index["notes.txt"]], [one, both, `${before}one\n`], "a plain reset un-stages the change and keeps it in the folder");
+  sh(w3, "you", 'git commit -am "Add two"');
+  sh(w3, "you", "git reset --hard HEAD~1");
+  eq([at(), notes()], [one, `${before}one\n`], "reset --hard throws the change away");
+  write("two");
+  sh(w3, "you", "git revert HEAD");
+  eq([notes(), w3.commits[at()].parents.length, at() !== one], [`${before}one\n`, 1, true], "revert undoes a commit with a new one");
+  sh(w3, "you", `git restore --source ${start.slice(0, 7)} notes.txt`);
+  eq([notes(), d().index["notes.txt"]], [before, `${before}one\n`], "restore --source takes the file from an old version, unstaged");
+  sh(w3, "you", "git reset --hard HEAD~40", { fails: true, has: ["fatal:"] });
+}
+
 /* ------------------------------------------------------------ gh itself */
 sh(w, "you", "gh foo", { fails: true, has: ['unknown command "foo" for "gh"', "issue", "pr ", "ruleset"] });
 sh(w, "you", "gh issue foo", { fails: true, has: ['unknown command "foo" for "gh issue"', "gh issue create, list"] });

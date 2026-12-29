@@ -148,9 +148,30 @@ export function explain(cmd: string): Explained | null {
     }
     case "restore":
       P("restore", "put a file back the way it was in the last version");
-      rest.forEach((x) => P(x, x === "--staged" ? "a flag: un-stage instead, taking it out of the box but keeping the change" : x === "." ? "every file" : "the file to put back"));
+      for (let i = 0; i < rest.length; i++) {
+        if (rest[i] === "--source") { P("--source", "a flag: take the file from the version after it, not from the last one"); P(rest[i + 1] ?? "", "that version's ID", "value"); i++; }
+        else P(rest[i], rest[i] === "--staged" ? "a flag: un-stage instead, taking it out of the box but keeping the change" : rest[i] === "." ? "every file" : "the file to put back");
+      }
       A("git restore .", "put back every changed file");
       A("git restore --staged report.md", "un-stage a file but keep your change");
+      break;
+    case "reset":
+      P("reset", "move your branch back to an earlier version");
+      rest.forEach((x) => P(x, x === "--soft" ? "a flag: take the commit back, but keep its changes, staged"
+        : x === "--mixed" ? "a flag: take the commit back and un-stage its changes; your files keep them"
+        : x === "--hard" ? "a flag: throw the changes away too. What wasn't committed is gone for good."
+        : /^HEAD[~^]/.test(x) ? "the version before the one you're on" : /^[0-9a-f]{5,}$/.test(x) ? "the version to go back to" : "a file to un-stage"));
+      A("git revert <id>", "undo a commit with a new one, for a commit that's on GitHub already");
+      if (!rest.includes("--soft")) A("git reset --soft HEAD~1", "take the last commit back and keep its changes staged");
+      break;
+    case "revert":
+      P("revert", "make a new commit that undoes an earlier one");
+      rest.forEach((x) => P(x, x === "HEAD" ? "the newest commit" : "the commit to undo", "value"));
+      A("git reset --soft HEAD~1", "take the last commit back, for one that isn't on GitHub yet");
+      break;
+    case "rm":
+      P("rm", "stop keeping a file, from the next commit on");
+      rest.forEach((x) => P(x, x === "--cached" ? "a flag: leave the file itself in your folder" : "the file"));
       break;
     case "log":
       P("log", "show the history: the list of commits");
@@ -234,6 +255,6 @@ export function explain(cmd: string): Explained | null {
     default:
       if (sub) P(sub, "a git command");
   }
-  const known = ["init", "add", "commit", "restore", "log", "switch", "checkout", "branch", "remote", "push", "pull", "fetch", "merge", "clone", "worktree", "status", "diff"];
+  const known = ["init", "add", "commit", "restore", "log", "switch", "checkout", "branch", "remote", "push", "pull", "fetch", "merge", "clone", "worktree", "status", "diff", "reset", "revert", "rm"];
   return { parts, also, flags: parts.some((p) => p.kind === "flag"), docs: sub && known.includes(sub) ? `https://git-scm.com/docs/git-${sub}` : undefined };
 }

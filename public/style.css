@@ -1188,3 +1188,42 @@ button, .chap, .mode, .deck-btn, .lesson__nav, .beats, .kicker span, .state, .ba
 .choice.is-wrong .choice__why { border-left-color: var(--bad); }
 .choice.is-new .choice__why { animation: rise .35s ease both; }
 .choice.shake { animation: shake .42s cubic-bezier(.36,.07,.19,.97) both; }
+
+/* ---- problems: every tool on the table, none of them lit ---- */
+.turn { display: inline-block; font-family: var(--hand); font-weight: 700; font-size: 28px; line-height: 1; color: var(--accent-deep); margin-bottom: 6px; }
+:root[data-theme="dark"] .turn { color: var(--accent); }
+.beat.is-solve::before { background: repeating-linear-gradient(90deg, var(--accent) 0 8px, transparent 8px 12px); }
+.ide + .webwin, .webwin + .term-box, .ide + .term-box, .webwin + .coach { margin-top: 10px; }
+.kit, .kit__opts, .kit__desks { display: flex; flex-wrap: wrap; gap: 8px; }
+.kit__desks { margin-bottom: 10px; }
+.kit .btn, .kit__panel .btn { margin-top: 0; }
+.btn--kit, .btn--kitgh { background: var(--card); color: var(--ink); border-color: var(--line-strong); box-shadow: none; }
+.btn--kitgh { border-color: color-mix(in srgb, var(--pen-green) 55%, transparent); }
+.btn--kit:hover, .btn--kitgh:hover { border-color: var(--ink); }
+.btn--kit.is-open, .btn--kitgh.is-open { border-color: var(--ink); background: var(--card-2); }
+.kit--say { flex-direction: column; align-items: flex-end; }
+.say-pick--small { font-size: 14px; min-height: 40px; padding: 7px 12px; }
+.say-pick--small.is-open { background: color-mix(in srgb, var(--accent) 22%, transparent); }
+.kit__panel { display: grid; gap: 10px; margin-top: 10px; padding-top: 10px; border-top: 1.5px dashed var(--line-strong); min-width: 0; }
+.kit__panel .btn { justify-self: start; }
+.kit__f { display: grid; gap: 4px; min-width: 0; }
+.kit__q, .kit__none { font-size: 14px; color: var(--ink-soft); }
+.chip { min-height: 40px; max-width: 100%; padding: 6px 12px; font-size: 14px; text-align: left; overflow-wrap: anywhere; color: var(--ink); background: var(--card); border: 1.5px solid var(--line-strong); border-radius: 10px; }
+.chip:hover { border-color: var(--ink); }
+.chip[aria-checked="true"] { border-color: var(--accent); background: var(--accent-soft); font-weight: 600; }
+.slip { scroll-margin: 80px 0 90px; margin-top: 12px; padding: 10px 14px; font-size: 16px; border-left: 3px solid var(--bad); border-radius: 4px 10px 10px 4px; background: color-mix(in srgb, var(--bad) 9%, var(--card)); }
+.slip.is-soft { border-left-color: var(--pen-amber); background: color-mix(in srgb, var(--pen-amber) 11%, var(--card)); }
+.help { display: grid; gap: 4px; justify-items: start; margin-top: 12px; font-size: 16px; }
+.won { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin-top: 14px; font-size: 14px; color: var(--ink-soft); }
+.won b { font-family: var(--hand); font-weight: 700; font-size: 28px; line-height: 1; color: var(--accent-deep); }
+:root[data-theme="dark"] .won b { color: var(--accent); }
+.won.is-back { font-size: 16px; color: var(--ink); }
+
+.lesson__nav .btn--next { margin-left: auto; }
+
+/* words: earned is solid, met is an outline, ahead is dashed */
+.card-word.is-met { background: transparent; border-color: var(--line-strong); }
+.card-word .met, .recap .met { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin-top: 6px; font-size: 14px; color: var(--ink-soft); }
+.met .btn { margin-top: 0; }
+.recap dl > div { padding-left: 12px; border-left: 3px solid var(--line-strong); }
+.recap dl > .is-earned { border-left-color: var(--accent); }

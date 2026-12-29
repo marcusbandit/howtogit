@@ -11,8 +11,10 @@
  */
 import * as G from "./model.js";
 import type { World } from "./model.js";
-import { MAIN_FILE, choices, choiceKey, valueFor, picks, pickAnswer, type Act, type Beat, type Chapter, type Who } from "./story.js";
-import { exec, replayTo, finishBeat } from "./engine.js";
+import { choices, choiceKey, valueFor, picks, pickAnswer, type Act, type Beat, type Chapter, type Who } from "./story.js";
+import { exec, replayTo, finishBeat, finishSolve } from "./engine.js";
+import { SOLVES, TOOLS, buildScene, fill, folderName, mainFile, react, slipOf, solveBeat, type Field, type Tool } from "./solve.js";
+import { TEXT, UI } from "./solve-text.js";
 import { tracks, trackById, git, type Track } from "./tracks.js";
 import { showIntro, introSeen, whyGithub, trackIcon } from "./intro.js";
 import { renderGhPage, unmountGhPage, wireGhPage, nextGhState, type GhState } from "./ghpage.js";
@@ -21,8 +23,12 @@ import { circlePath, linePath, elbowPath, drawOn, el, prefersReduced } from "./s
 
 type Mode = "buttons" | "command" | "ai";
 type Place = "github" | "you" | "albert";
-interface LogLine { kind: "cmd" | "out" | "err" | "note" | "ai" | "me" | "coach"; text: string; hide?: boolean; who?: Who; cmds?: string[]; act?: number; ok?: boolean; good?: boolean }
-interface Snap { ci: number; bi: number; w: string; log: string; beatDone: boolean }
+interface LogLine { kind: "cmd" | "out" | "err" | "note" | "ai" | "me" | "coach"; text: string; hide?: boolean; who?: Who; cmds?: string[]; tool?: string; vals?: Record<string, string>; act?: number; ok?: boolean; good?: boolean }
+interface Snap { ci: number; bi: number; w: string; log: string; beatDone: boolean; outer: string | null; review: Review | null; aided: boolean; hinted: boolean }
+/* a problem that came back: at the end of a chapter, or picked from your words */
+interface Review { id: string; from: "flow" | "deck" }
+/* how a problem went: n times solved, once without a slip or help, and the chapter it comes back after */
+interface Skill { n: number; solo: boolean; due: number | null }
 
 const $ = <T extends HTMLElement>(s: string) => document.querySelector(s) as T;
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -130,6 +136,16 @@ let termDesk = 0;
 let justDone = false;
 let instant = true; // draw without animation (first paint, jumps)
 let history: Snap[] = []; // where you've been, so Back can return there exactly
+/* problems (solve.ts) play in a project of their own: `outer` keeps the story's
+ * world meanwhile. `aided` is set by a slip, a hint or being shown */
+let outer: string | null = null;
+let review: Review | null = null;
+let aided = false;
+let hinted = false;
+let skills: Record<string, Skill> = {};
+let seed = Math.floor(Math.random() * 1e9); // the order answers show in, kept with your progress
+let openTool: string | null = null;
+let toolVals: Record<string, string> = {};
 /* the GitHub page (tracks past git): which tab and what is open. ghBefore is
  * the world as it was before the action being drawn, so the page can turn to
  * where the change happened */
@@ -138,7 +154,7 @@ let ghBefore: string | null = null;
 
 function save() {
   try {
-    localStorage.setItem(keyOf(track), JSON.stringify({ w, ci, bi, mode, log, beatDone, choices }));
+    localStorage.setItem(keyOf(track), JSON.stringify({ w, ci, bi, mode, log, beatDone, choices, outer, review, aided, hinted, skills, seed }));
     localStorage.setItem(TRACK_KEY, track.id);
     localStorage.setItem(MODE_KEY, mode);
   } catch { /* private mode */ }
@@ -150,6 +166,9 @@ function load(keepMode = false): boolean {
     if (!raw) return false;
     const s = JSON.parse(raw);
     if (!chapters[s.ci]?.beats[s.bi]) return false;
+    skills = s.skills ?? {};
+    seed = s.seed ?? seed;
+    outer = s.outer ?? null; review = s.review ?? null; aided = !!s.aided; hinted = !!s.hinted;
     ({ w, ci, bi, log, beatDone } = s);
     Object.assign(choices, s.choices ?? {});
     if (!keepMode) mode = s.mode ?? "buttons";
@@ -160,7 +179,7 @@ const savedOf = (t: Track): { ci: number; bi: number } | null => {
   try { const s = JSON.parse(localStorage.getItem(keyOf(t)) ?? "null"); return s && t.chapters[s.ci]?.beats[s.bi] ? s : null; } catch { return null; }
 };
 
-const beat = (): Beat => chapters[ci].beats[bi];
+const beat = (): Beat => (review ? solveBeat(review.id) : chapters[ci].beats[bi]);
 /* acts that look the same in every mode: Albert or Toby doing something, or a happening like the cat */
 const isWatch = (a: Act) => a.who === "albert" || a.who === "toby" || a.ai === "";
 const beatDesk = () => beat().desk ?? 0;
@@ -183,25 +202,83 @@ function setTrack(t: Track) {
   document.body.dataset.track = t.id;
 }
 
+/* ----------------------------------------------------------- problems */
+
+/* which of its two projects a problem plays in: the other one each time */
+const variantOf = (id: string) => skills[id]?.n ?? 0;
+/* back to the story's world, as it was before the problem */
+function leaveScene() {
+  if (outer === null) return;
+  w = JSON.parse(outer);
+  outer = null;
+  ghState = { tab: "code" };
+}
+const lastReal = () => (isRecap(chapters[chapters.length - 1]) ? chapters.length - 2 : chapters.length - 1);
+/* solved: without a slip or help its words are yours, otherwise it comes back
+ * two chapters on (or before the end, whichever is first) */
+function record(id: string) {
+  const s = (skills[id] ??= { n: 0, solo: false, due: null });
+  s.n++;
+  if (!aided) { s.solo = true; s.due = null; }
+  else if (review) s.due = null; // it came back once; from here on it's yours to practise
+  else if (!s.solo) s.due = Math.min(ci + 2, lastReal());
+}
+const dueNow = () => Object.entries(skills).filter(([, s]) => s.due !== null && s.due <= ci).sort((a, b) => a[1].due! - b[1].due!)[0]?.[0];
+/* the problem that earns a word */
+const solveFor = (term: string) => flat.map((x) => x.beat.solve).find((id) => id && SOLVES[id].proves.includes(term));
+
+function practise(id: string) {
+  history.push(snap());
+  leaveScene();
+  goto(ci, bi, { review: { id, from: "deck" } });
+}
+function restartScene() {
+  const id = beat().solve;
+  if (!id || beatDone) return;
+  w = buildScene(id, Number(w.vars.theme));
+  log = [];
+  termDesk = 0;
+  openTool = null;
+  ghState = { tab: "code" };
+  instant = true; renderAll(); instant = false;
+  save();
+}
+/* give up on it for now: the good route, played from the start */
+function showMe() {
+  const id = beat().solve;
+  if (!id || beatDone) return;
+  aided = true;
+  actN++;
+  const before = JSON.stringify(w);
+  const done = finishSolve(id, Number(w.vars.theme));
+  w = done.w;
+  w.vars.shown = "1";
+  log = done.log.map((l) => ({ ...l, act: actN }));
+  openTool = null;
+  ghBefore = before;
+  afterChange();
+}
+
 /* ------------------------------------------------------------ running */
 
 /* Undo takes back the last thing you did in this step (a lesson rewind, not a
  * git command): before each action the step's state is kept, Undo restores it */
 let undoStack: { w: string; log: string; beatDone: boolean }[] = [];
 const canUndo = () => undoStack.length > 0 || (beatDone && beat().kind !== "next");
+const snap = (): Snap => ({ ci, bi, w: JSON.stringify(w), log: JSON.stringify(log), beatDone, outer, review, aided, hinted });
 const keepForUndo = () => {
   ghBefore = JSON.stringify(w);
   undoStack.push({ w: ghBefore, log: JSON.stringify(log), beatDone });
   if (undoStack.length > 30) undoStack.shift();
 };
 function undo() {
-  const snap = undoStack.pop();
-  if (!snap && !canUndo()) return;
+  const was = undoStack.pop();
+  if (!was && !canUndo()) return;
   clearSelection();
-  if (snap) {
-    w = JSON.parse(snap.w);
-    log = JSON.parse(snap.log);
-    beatDone = snap.beatDone;
+  if (was) {
+    w = JSON.parse(was.w);
+    log = JSON.parse(was.log);
+    beatDone = was.beatDone;
   } else {
     // nothing remembered (after a reload): the step as it was when you arrived
     w = replayTo(track, ci, bi);
@@ -221,7 +298,7 @@ function runSteps(act: Act, vals: Record<string, string>): boolean {
   keepForUndo();
   actN++;
   const who = act.who ?? "you";
-  const deskI = who === "you" ? (mode === "command" ? termDesk : beatDesk()) : 0;
+  const deskI = who === "you" ? (mode === "command" || beat().solve ? termDesk : beatDesk()) : 0;
   flushWorld();
   const before = snapshotFx();
   let ok = true;
@@ -314,7 +391,11 @@ function showPlace(id: string | null) {
 }
 
 function afterChange() {
-  if (track.id !== "git") ghState = nextGhState(ghState, ghBefore ? JSON.parse(ghBefore) : null, w, beat().ghTab);
+  const id = beat().solve;
+  // Albert and Toby answer what you did
+  if (id && !beatDone) react(id, w, (text, who) => log.push({ kind: "cmd", text, who, act: actN }));
+  // in a problem the page follows what changed, wherever that is
+  if (track.id !== "git") ghState = nextGhState(ghState, ghBefore ? JSON.parse(ghBefore) : null, w, id ? undefined : beat().ghTab);
   ghBefore = null;
   if (focusPlace && (focusPlace === "you" || w.repos[focusPlace as Place])) phoneTab = focusPlace as Place;
   if (!beatDone && beat().done(w)) {
@@ -322,6 +403,10 @@ function afterChange() {
     justDone = true;
     w.vars[`learned:${beat().id}`] = "1";
     beat().onDone?.(w);
+    if (id) record(id);
+  } else if (id && !beatDone) {
+    const s = slipOf(id, w);
+    if (s && !s.soft) aided = true;
   } else if (beatDone && beat().live && !beat().done(w)) beatDone = false;
   // phones: the graph is usually below the screen. The card shows the result
   // first, the page glides to the graph, and only then does the graph change,
@@ -405,16 +490,30 @@ function arrive() {
   // happens on your computer, so it stays there)
   if (beat().ghTab && w.repos.github && beat().kind !== "edit" && beat().kind !== "resolve") phoneTab = "github";
   log = [];
+  openTool = null;
+  aided = hinted = false;
+  const id = beat().solve;
+  if (id) {
+    outer = JSON.stringify(w);
+    w = buildScene(id, variantOf(id));
+    ghState = { tab: "code" };
+    phoneTab = "you";
+    return;
+  }
   if (beat().kind === "next") beatDone = true;
   if (beat().done(w) && beat().kind !== "next") beatDone = true;
 }
 
-function goto(c: number, b: number, opts: { replay?: boolean } = {}) {
+function goto(c: number, b: number, opts: { replay?: boolean; review?: Review } = {}) {
   clearSelection();
-  if (opts.replay) { w = replayTo(track, c, b); history = []; }
+  const swap = outer !== null;
+  if (opts.replay) { outer = null; w = replayTo(track, c, b); history = []; }
+  else leaveScene();
+  review = opts.review ?? null;
   ci = c; bi = b;
   arrive();
-  instant = !!opts.replay;
+  // another project on the table is not something that happened in this one
+  instant = !!opts.replay || swap || !!beat().solve;
   renderAll();
   instant = false;
   save();
@@ -426,10 +525,39 @@ const clearSelection = () => { try { getSelection()?.removeAllRanges(); } catch 
 
 function next() {
   clearSelection();
-  history.push({ ci, bi, w: JSON.stringify(w), log: JSON.stringify(log), beatDone });
+  if (review?.from === "deck") return back(); // practised: on with the step you left
+  history.push(snap());
   if (history.length > 80) history.shift();
-  if (bi + 1 < chapters[ci].beats.length) goto(ci, bi + 1);
+  if (!review && bi + 1 < chapters[ci].beats.length) return goto(ci, bi + 1);
+  const due = dueNow();
+  if (due) goto(ci, bi, { review: { id: due, from: "flow" } });
   else if (ci + 1 < chapters.length) goto(ci + 1, 0);
+}
+
+function restore(was: Snap) {
+  ({ ci, bi, outer, review, aided, hinted, beatDone } = was);
+  w = JSON.parse(was.w);
+  log = JSON.parse(was.log);
+  termDesk = beatDesk();
+  openTool = null;
+  ghState = { tab: "code" };
+}
+/* a step there's no record of, done the typical way */
+function showDone(c: number, b: number) {
+  ci = c; bi = b;
+  review = null;
+  openTool = null;
+  hinted = false;
+  const id = flat[flatIndex(c, b)].beat.solve;
+  aided = !!id && !skills[id]?.solo; // being shown it earns nothing
+  const done = id ? finishSolve(id, 0) : finishBeat(track, c, b);
+  outer = id ? JSON.stringify(replayTo(track, c, b)) : null;
+  w = done.w;
+  if (aided) w.vars.shown = "1";
+  log = done.log;
+  beatDone = true;
+  termDesk = beatDesk();
+  ghState = { tab: "code" };
 }
 
 /* Back returns to the step before, exactly as you left it (finished, with
@@ -438,23 +566,14 @@ function next() {
 function back() {
   clearSelection();
   undoStack = [];
-  const snap = history.pop();
-  if (snap) {
-    w = JSON.parse(snap.w);
-    ci = snap.ci; bi = snap.bi;
-    log = JSON.parse(snap.log);
-    beatDone = snap.beatDone;
-    termDesk = beatDesk();
-  } else {
-    const i = flatIndex(ci, bi);
-    if (i <= 0) return;
-    const prev = flat[i - 1];
-    const done = finishBeat(track, prev.c, prev.b); // the previous step, done the typical way
-    w = done.w;
-    ci = prev.c; bi = prev.b;
-    log = done.log;
-    beatDone = true;
-    termDesk = beatDesk();
+  const was = history.pop();
+  if (was) restore(was);
+  else if (review?.from === "deck") return goto(ci, bi, { replay: true }); // practising, then a reload
+  else {
+    // from a problem that came back, the step before is the chapter's last
+    const i = flatIndex(ci, bi) - (review ? 0 : 1);
+    if (i < 0) return;
+    showDone(flat[i].c, flat[i].b);
   }
   instant = true;
   renderAll();
@@ -468,24 +587,15 @@ function back() {
 function jumpBeat(i: number) {
   clearSelection();
   undoStack = [];
-  if (i === bi) return;
-  if (i < bi) {
-    const k = history.map((h) => h.ci === ci && h.bi === i).lastIndexOf(true);
+  if (i === bi && !review) return;
+  if (i <= bi) {
+    const k = history.map((h) => h.ci === ci && h.bi === i && !h.review).lastIndexOf(true);
     if (k >= 0) {
-      const snap = history[k];
+      const was = history[k];
       history = history.slice(0, k);
-      w = JSON.parse(snap.w);
-      bi = i;
-      log = JSON.parse(snap.log);
-      beatDone = snap.beatDone;
-      termDesk = beatDesk();
+      restore(was);
     } else {
-      const done = finishBeat(track, ci, i);
-      w = done.w;
-      bi = i;
-      log = done.log;
-      beatDone = true;
-      termDesk = beatDesk();
+      showDone(ci, i);
       history = [];
     }
     instant = true;
@@ -494,7 +604,8 @@ function jumpBeat(i: number) {
     save();
     return;
   }
-  history.push({ ci, bi, w: JSON.stringify(w), log: JSON.stringify(log), beatDone });
+  history.push(snap());
+  outer = review = null;
   w = replayTo(track, ci, i);
   bi = i;
   arrive();
@@ -538,11 +649,15 @@ function renderMode() {
   document.body.dataset.mode = mode;
 }
 
-/* the git words you've earned so far: every term up to where you are */
 /* "you are here" becomes HEAD from the first time you move it yourself */
-const headKnown = () => earned().has("HEAD") || w.vars.movedHead === "1";
+const headKnown = () => met().has("HEAD") || w.vars.movedHead === "1";
 
+/* a word is met in the step that names it, and earned by solving a problem
+ * with it: no slip, no hint */
 function earned(): Set<string> {
+  return new Set(Object.entries(skills).filter(([, s]) => s.solo).flatMap(([id]) => SOLVES[id]?.proves ?? []));
+}
+function met(): Set<string> {
   const now = flatIndex(ci, bi);
   const s = new Set<string>();
   // a word stays earned once its step was done, even if you wander off again
@@ -565,22 +680,30 @@ function renderDeck() {
 }
 
 function openDeck() {
-  const got = earned();
+  const got = earned(), seen = met();
   $("#deck-title").textContent = `Your ${track.word} words`;
   $("#deck-list").innerHTML = allTerms.map(([k, v]) => got.has(k)
     ? `<li class="card-word"><b>${k}</b><p>${v}</p></li>`
-    : `<li class="card-word is-locked"><b>?</b><p>Still ahead.</p></li>`).join("");
+    : seen.has(k) ? `<li class="card-word is-met"><b>${k}</b><p>${v}</p>${practiseHtml(k)}</li>`
+    : `<li class="card-word is-locked"><b>?</b><p>${UI.locked}</p></li>`).join("");
   ($("#deck") as unknown as HTMLDialogElement).showModal();
+}
+/* a word you've met but not earned: its problem again, once you've been there */
+function practiseHtml(term: string): string {
+  const id = solveFor(term);
+  const been = !!id && (!!skills[id] || flat.findIndex((x) => x.beat.solve === id) < flatIndex(ci, bi));
+  return `<p class="met"><span>${UI.met}</span>${been ? `<button type="button" class="btn btn--ghost btn--small" data-practise="${id}">${UI.practise}</button>` : ""}</p>`;
 }
 
 function renderLesson() {
   const b = beat(), ch = chapters[ci];
   const total = ch.beats.length;
-  const isLast = atRecap();
+  const isLast = atRecap() && !review; // practising from the recap is not the recap
   // a track that ends without a recap starts over from its last step
   const atEnd = !isLast && ci === chapters.length - 1 && bi === total - 1;
   const lastOfChapter = bi === total - 1 && !isLast;
-  const after = beatDone && b.after ? b.after(w) : "";
+  const more = review?.from === "deck" || (lastOfChapter && !!dueNow()); // Next is not the next chapter yet
+  const after = beatDone && b.after && !w.vars.shown ? b.after(w) : ""; // no "you did it" for being shown
   const fresh = justDone && !instant;
   const atStart = flatIndex(ci, bi) === 0;
   const box = $("#lesson");
@@ -588,23 +711,26 @@ function renderLesson() {
   box.innerHTML = `
     <p class="kicker"><span>Chapter ${ci + 1} of ${chapters.length}</span> <b>${esc(ch.title)}</b></p>
     ${ch.goal ? `<p class="goal">Goal: ${esc(ch.goal)}</p>` : ""}
-    <nav class="beats" aria-label="steps in this chapter">${ch.beats.map((_, i) => `<button type="button" class="beat ${i < bi || (i === bi && beatDone) ? "done" : i === bi ? "now" : ""}" data-beat="${i}" aria-label="Step ${i + 1}" ${i === bi ? 'aria-current="step"' : ""}></button>`).join("")}</nav>
+    <nav class="beats" aria-label="steps in this chapter">${ch.beats.map((_, i) => `<button type="button" class="beat ${b.solve && !review && i === bi ? "is-solve" : ""} ${i < bi || review?.from === "flow" || (i === bi && beatDone && !review) ? "done" : i === bi ? "now" : ""}" data-beat="${i}" aria-label="Step ${i + 1}" ${i === bi && !review ? 'aria-current="step"' : ""}></button>`).join("")}</nav>
+    ${b.solve ? `<p class="turn">${review ? UI.again : UI.tag}</p>` : ""}
     <div class="say">${b.say(w)}</div>
     ${isLast ? recapHtml() : ""}
     ${b.kind === "next" ? "" : `<div class="do">${doHtml(b)}</div>`}
+    ${b.solve && beatDone ? wonHtml(b.solve) : ""}
     ${after || (beatDone && b.term) ? `<div class="after ${fresh ? "is-new" : ""}">
         ${after ? `<p class="after__text"><span class="tick" aria-hidden="true">✓</span> ${after}</p>` : ""}
         ${lastPlace ? `<button type="button" class="see" data-see="${lastPlace}">See what changed ↓</button>` : ""}
         ${b.term ? `<div class="term"><span class="term__k">${esc(cap(track.word))} word</span><b class="term__w">${b.term[0]}</b><p>${b.term[1]}</p></div>` : ""}
       </div>` : ""}
     ${beatDone && b.more ? `<div class="more">${b.more.map(([q, a]) => `<details><summary>${esc(q)}</summary><p>${a}</p></details>`).join("")}</div>` : ""}
-    ${beatDone && lastOfChapter && ch.goal ? `<div class="chapter-done ${fresh ? "is-new" : ""}"><span class="star" aria-hidden="true">★</span><div><b>Chapter ${ci + 1} done</b><p>You can now ${esc(ch.goal)}.</p></div></div>` : ""}
+    ${beatDone && lastOfChapter && !more && ch.goal ? `<div class="chapter-done ${fresh ? "is-new" : ""}"><span class="star" aria-hidden="true">★</span><div><b>Chapter ${ci + 1} done</b><p>You can now ${esc(ch.goal)}.</p></div></div>` : ""}
     <div class="lesson__nav">
       <button type="button" class="btn btn--ghost btn--back" data-back ${atStart ? "disabled" : ""}><span aria-hidden="true">←</span> Back</button>
-      <button type="button" class="btn btn--ghost btn--undo" data-undo ${canUndo() ? "" : "disabled"} title="Take back what you just did in this step, to try it again. This rewinds the lesson; it isn't a git command."><span aria-hidden="true">↶</span> Undo</button>
+      ${b.solve ? `<button type="button" class="btn btn--ghost btn--undo" data-restart-scene ${log.length && !beatDone ? "" : "disabled"}><span aria-hidden="true">↶</span> ${UI.restart}</button>`
+      : `<button type="button" class="btn btn--ghost btn--undo" data-undo ${canUndo() ? "" : "disabled"} title="Take back what you just did in this step, to try it again. This rewinds the lesson; it isn't a git command."><span aria-hidden="true">↶</span> Undo</button>`}
       ${isLast || (atEnd && beatDone) ? `<button type="button" class="btn btn--next" data-restart>Start over</button>` : `
-      <span class="step-of">${bi + 1} / ${total}</span>
-      <button type="button" class="btn btn--next" data-next ${beatDone ? "" : "disabled"}>${bi + 1 < total ? "Next" : "Next chapter"} <span aria-hidden="true">→</span></button>`}
+      ${b.solve ? "" : `<span class="step-of">${bi + 1} / ${total}</span>`}
+      <button type="button" class="btn btn--next" data-next ${beatDone ? "" : "disabled"}>${bi + 1 < total || more ? "Next" : "Next chapter"} <span aria-hidden="true">→</span></button>`}
     </div>`;
   wireLesson();
   checkBackUp();
@@ -612,6 +738,7 @@ function renderLesson() {
   if (xpFor && !document.body.contains(xpFor)) closeExplain();
   const term = box.querySelector(".term__out");
   if (term) term.scrollTop = term.scrollHeight;
+  if (b.solve && !beatDone && !instant) box.querySelector(".slip")?.scrollIntoView({ block: "nearest", behavior: prefersReduced ? "auto" : "smooth" });
   if (beatDone && justDone) {
     justDone = false;
     // steps you click around in (live) keep still; others bring the result into view
@@ -642,8 +769,9 @@ function doHtml(b: Beat): string {
       ${beatDone ? "" : `<p class="hint">Type your change, then <b>Save file</b>. Editing works the same in every tool${d && b.desk ? `. This is the copy in <b>${esc(d.path.replace("~/", ""))}</b>` : ""}.</p>`}`;
   }
   if (b.kind === "resolve") {
-    return `<button type="button" class="btn btn--file" data-open="${MAIN_FILE}" data-desk="0">Open ${MAIN_FILE}</button>`;
+    return `<button type="button" class="btn btn--file" data-open="${mainFile(w)}" data-desk="0">Open ${mainFile(w)}</button>`;
   }
+  if (b.solve) return solveHtml(b.solve);
   if (b.kind === "choose") return chooseHtml(b);
   const acts = b.acts ?? [];
   const watch = acts.filter(isWatch);
@@ -718,7 +846,7 @@ function buttonsHtml(mine: Act[], acts: Act[]): string {
       </div>
     </div>` : ""}
     ${web.length ? `<div class="webwin">
-      <p class="webwin__bar"><span class="webwin__dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="webwin__url">github.com/you/my-report</span></p>
+      <p class="webwin__bar"><span class="webwin__dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="webwin__url">github.com/you/${esc(folderName(w))}</span></p>
       <div class="webwin__body acts">${web.map(act).join("")}</div>
     </div>` : ""}`;
 }
@@ -734,7 +862,7 @@ function hintCmds(mine: Act[]): string[] {
 function prompt(): string {
   const r = w.repos.you;
   const d = r?.desks[termDesk] ?? r?.desks[0];
-  const where = d ? d.path : "~/my-report";
+  const where = d ? d.path : `~/${folderName(w)}`;
   const br = d ? (d.detached ? G.short(d.detached) : d.branch) : null;
   return `${esc(where)}${r && br ? ` <span class="pr-br">(${esc(br)})</span>` : ""} $`;
 }
@@ -774,6 +902,29 @@ function taskSteps(): { cmd: string; words: string; done: boolean }[] {
     return { cmd, words: words.charAt(0).toUpperCase() + words.slice(1), done };
   });
 }
+/* what went wrong, in plain words. A problem says no more than this: what to
+ * do about it is the question */
+function plainError(o: string): string {
+  return /not a git repository/.test(o) ? "This folder isn't a repository."
+    : /no configured push|no remote|no git remotes|has no upstream|no tracking information/i.test(o) ? "This isn't connected to GitHub yet."
+    : /unmerged files|need to finish the merge/.test(o) ? "The conflict isn't settled yet."
+    : /nothing to commit|no changes added/.test(o) ? "Nothing is staged."
+    : /Add a message with -m|empty commit message/.test(o) ? "A commit needs a message."
+    : /GH013/.test(o) ? "GitHub's rules for main refused the push."
+    : /checks were not successful/.test(o) ? "A check failed. The X marks the red one."
+    : /base branch policy prohibits/.test(o) ? "The rules for main block this merge."
+    : /not mergeable|still a draft|draft/i.test(o) ? "This pull request can't be merged yet."
+    : /\[rejected\]/.test(o) ? "GitHub has commits you don't have yet."
+    : /would be overwritten/.test(o) ? "You have uncommitted changes in the way."
+    : /No commits between|must first push|not all refs are readable|Head sha/i.test(o) ? "GitHub has nothing on that branch to open a pull request for."
+    : /already exists/.test(o) ? "That's there already."
+    : /cannot be blank/.test(o) ? "That needs a few words from you."
+    : /unknown revision/.test(o) ? "There's no version before this one."
+    : /not a valid branch name|branch name required|missing branch/.test(o) ? "A branch needs a name."
+    : /pathspec|did not match any/.test(o) ? "There's no file or name like that here."
+    : /is not a git command|command not found|unknown command/.test(o) ? "That command doesn't exist."
+    : "That didn't work.";
+}
 /* a plain-words reply to what you just typed: the step it counted as, or what
  * an error means and what to try instead */
 function coach(line: string, r: { ok: boolean; out: string }, before: { cmd: string; words: string; done: boolean }[]): { text: string; good: boolean } | null {
@@ -795,6 +946,7 @@ function coach(line: string, r: { ok: boolean; out: string }, before: { cmd: str
     : /base branch policy prohibits/.test(o) ? "The rules for main block this merge. The last lines say why."
     : "";
   if (said) return beat().done(w) ? { text: `✓ ${said}`, good: true } : { text: `✗ ${said}${next ? ` The step needs: ${esc(next.words.toLowerCase())}.` : ""}`, good: false };
+  if (beat().solve) return { text: `✗ ${plainError(o)}`, good: false };
   const why = /not a git repository/.test(o) ? "This folder isn't a repository yet. Run <code>git init</code> first."
     : /pathspec|did not match any/.test(o) ? "There's no file or name like that here. Check the spelling; <code>git status</code> lists your files."
     : /nothing to commit|no changes added/.test(o) ? "Nothing is staged yet. Stage your changes with <code>git add</code> first."
@@ -889,15 +1041,25 @@ function hoodHtml(): string {
 /* a choose step: answer buttons; a picked answer shows why under it, a wrong
  * one stays marked, and the step is done once a right one is picked */
 let justPicked = -1;
+/* the answers in an order of your own, the same every time you come back */
+function answerOrder(b: Beat): number[] {
+  const rank = (i: number) => {
+    let h = seed ^ 0x811c9dc5;
+    for (const c of `${b.id}:${i}`) h = Math.imul(h ^ c.charCodeAt(0), 0x01000193);
+    h = Math.imul(h ^ (h >>> 15), 0x85ebca6b);
+    return (h ^ (h >>> 13)) >>> 0;
+  };
+  return b.choose!.options.map((_o, i) => i).sort((x, y) => rank(x) - rank(y));
+}
 function chooseHtml(b: Beat): string {
   const got = picks(w, b);
   const fresh = justPicked;
   justPicked = -1;
-  return `<div class="choose" role="group" aria-label="answers">${b.choose!.options.map((o, i) => {
-    const on = got.includes(i);
+  return `<div class="choose" role="group" aria-label="answers">${answerOrder(b).map((i, at) => {
+    const o = b.choose!.options[i], on = got.includes(i);
     return `<div class="choice ${on ? (o.right ? "is-right" : "is-wrong") : ""} ${on && i === fresh ? "is-new" : ""}">
       <button type="button" class="choice__btn" data-choose="${i}" aria-pressed="${on}" ${on || beatDone ? "disabled" : ""}>
-        <span class="choice__mark" aria-hidden="true">${on ? (o.right ? "✓" : "✗") : String.fromCharCode(65 + i)}</span><span class="choice__t">${o.html}</span></button>
+        <span class="choice__mark" aria-hidden="true">${on ? (o.right ? "✓" : "✗") : String.fromCharCode(65 + at)}</span><span class="choice__t">${o.html}</span></button>
       ${on ? `<p class="choice__why">${o.why}</p>` : ""}
     </div>`;
   }).join("")}</div>`;
@@ -913,10 +1075,132 @@ function chooseAnswer(i: number) {
 }
 
 function recapHtml(): string {
+  const got = earned();
   return `<div class="recap">
-    <h3>Every ${esc(track.word)} word you earned</h3>
-    <dl>${allTerms.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join("")}</dl>
+    <h3>Your ${esc(track.word)} words</h3>
+    <dl>${allTerms.map(([k, v]) => `<div class="${got.has(k) ? "is-earned" : ""}"><dt>${k}</dt><dd>${v}${got.has(k) ? "" : practiseHtml(k)}</dd></div>`).join("")}</dl>
   </div>`;
+}
+
+/* ------------------------------------------------- problems, on the card */
+
+/* everything you know by now, on the table. Which one, and in what order, is
+ * the question; a tool that needs to know more opens under its group */
+function solveHtml(id: string): string {
+  if (beatDone) return mode === "command" ? termHtml(true) : hoodHtml();
+  const slip = slipOf(id, w), last = log[log.length - 1];
+  const failed = mode !== "command" && last?.kind === "err" ? plainError(last.text) : "";
+  const all = SOLVES[id].tools.map((k) => [k, TOOLS[k]] as const);
+  const show = mode === "command" ? all.filter(([, t]) => t.any) : all;
+  const files = show.filter(([, t]) => !t.web), web = show.filter(([, t]) => t.web);
+  const panel = (l: typeof show) => { const t = l.find(([k]) => k === openTool); return t ? panelHtml(t[1]) : ""; };
+  const d = w.repos.you?.desks[termDesk];
+  const where = d ? (d.detached ? `old version ${G.short(d.detached)}` : d.branch ?? "") : "";
+  const desks = w.repos.you?.desks ?? [];
+  const pickDesk = desks.length > 1 ? `<div class="kit__desks" role="radiogroup" aria-label="folder">${desks.map((x, i) =>
+    `<button type="button" role="radio" class="chip" data-desk-pick="${i}" aria-checked="${i === termDesk}">${esc(x.path.replace("~/", ""))}</button>`).join("")}</div>` : "";
+  const key = ([k, t]: (typeof show)[number]) => `<button type="button" class="btn btn--small ${t.web ? "btn--kitgh" : "btn--kit"} ${k === openTool ? "is-open" : ""}" data-tool="${k}" ${t.fields ? `aria-expanded="${k === openTool}"` : ""}>${esc(t.label)}</button>`;
+  let html = "";
+  if (mode === "ai") {
+    // the same tools as messages; the last exchange stays above them
+    const chat = log.filter((l) => l.kind === "me" || l.kind === "ai").slice(-2);
+    const waiting = chat.some((l) => l.kind === "ai" && l.cmds);
+    html = `<div class="chat">
+      ${chat.map((l) => l.kind === "me" ? `<p class="bubble bubble--me">${esc(l.text)}</p>` : `<div class="bubble bubble--ai"><span class="ai-name">Assistant</span>${l.text}</div>`).join("")}
+      ${waiting ? "" : `${openTool ? "" : pickDesk}<div class="kit kit--say">${show.filter(([k]) => !openTool || k === openTool).map(([k, t]) => `<button type="button" class="say-pick say-pick--small ${k === openTool ? "is-open" : ""}" data-tool="${k}" ${t.fields ? `aria-expanded="${k === openTool}"` : ""}>${esc(t.say || t.label)}</button>`).join("")}</div>${panel(show)}`}
+    </div>`;
+  } else {
+    if (files.length) html += `<div class="ide">
+        <div class="ide__rail" aria-hidden="true"><i class="ide__ico ide__ico--files"></i><i class="ide__ico ide__ico--git is-on"></i><i class="ide__ico ide__ico--search"></i></div>
+        <div class="ide__main">
+          <p class="ide__head">${mode === "command" ? "Folder" : "Source control"}${where ? `<span class="ide__br">⎇ ${esc(where)}</span>` : ""}</p>
+          ${mode === "command" ? "" : pickDesk}<div class="kit">${files.map(key).join("")}</div>${panel(files)}
+        </div>
+      </div>`;
+    if (web.length) html += `<div class="webwin">
+        <p class="webwin__bar"><span class="webwin__dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="webwin__url">github.com/you/${esc(folderName(w))}</span></p>
+        <div class="webwin__body"><div class="kit">${web.map(key).join("")}</div>${panel(web)}</div>
+      </div>`;
+    if (mode === "command") html += termHtml();
+  }
+  if (slip || failed) html += `<p class="slip ${slip && !slip.soft ? "" : "is-soft"}" aria-live="polite">${slip ? fill(TEXT[id].slips[slip.key], w) : failed}</p>`;
+  if (mode !== "command") html += hoodHtml();
+  html += `<div class="help">${hinted ? `<p>${fill(TEXT[id].hint, w)}</p><button type="button" class="btn btn--ghost btn--small" data-show>${UI.show}</button>`
+    : `<button type="button" class="btn btn--ghost btn--small" data-hint>${UI.hint}</button>`}</div>`;
+  return html;
+}
+/* a tool with one question answers it with a click; more get a form */
+const quick = (t: Tool) => t.fields?.length === 1 && !t.fields[0].max;
+function panelHtml(t: Tool): string {
+  const none = `<p class="kit__none">${UI.nothing}</p>`;
+  const opts = (f: Field) => f.options!(w, termDesk);
+  if (quick(t)) {
+    const l = opts(t.fields![0]);
+    return `<div class="kit__panel"><p class="kit__q">${esc(t.fields![0].label)}</p>${l.length ? `<div class="kit__opts">${l.map(([v, label]) => `<button type="button" class="chip" data-tool-pick="${esc(v)}">${esc(label)}</button>`).join("")}</div>` : none}</div>`;
+  }
+  const lists = t.fields!.filter((f) => !f.max).map((f) => ({ f, l: opts(f) }));
+  if (lists.some((x) => !x.l.length)) return `<div class="kit__panel">${none}</div>`;
+  for (const { f, l } of lists) if (f.first && toolVals[f.key] === undefined) toolVals[f.key] = l[0][0];
+  const ready = lists.every(({ f }) => toolVals[f.key] !== undefined);
+  return `<div class="kit__panel">${t.fields!.map((f) => {
+    if (f.max) return `<label class="field"><span>${esc(f.label)}</span>${f.max > 80
+      ? `<textarea rows="2" data-tool-text="${f.key}" maxlength="${f.max}">${esc(toolVals[f.key] ?? "")}</textarea>`
+      : `<input type="text" data-tool-text="${f.key}" maxlength="${f.max}" value="${esc(toolVals[f.key] ?? "").replace(/"/g, "&quot;")}" autocomplete="off" />`}</label>`;
+    return `<div class="kit__f"><p class="kit__q">${esc(f.label)}</p><div class="kit__opts" role="radiogroup" aria-label="${esc(f.label)}">${lists.find((x) => x.f === f)!.l.map(([v, label]) =>
+      `<button type="button" role="radio" class="chip" data-tool-set="${f.key}" data-v="${esc(v)}" aria-checked="${toolVals[f.key] === v}">${esc(label)}</button>`).join("")}</div></div>`;
+  }).join("")}
+    <button type="button" class="btn btn--small ${t.web ? "btn--gh" : "btn--go"}" data-tool-go ${ready ? "" : "disabled"}>${mode === "ai" ? UI.send : esc(t.label)}</button></div>`;
+}
+function runTool(k: string, vals: Record<string, string>) {
+  const t = TOOLS[k];
+  openTool = null;
+  toolVals = {};
+  if (mode !== "ai" || t.any) { runSteps({ label: t.label, steps: (x, v) => t.steps(x, v, termDesk) }, vals); return; }
+  const cmds = t.steps(w, vals, termDesk).filter((x): x is string => typeof x === "string");
+  if (!cmds.length) { renderLesson(); return; }
+  const said = Object.values(vals).filter((v) => v && !/^(-A|\.|\+|--undo)$/.test(v)).join(", ");
+  log.push({ kind: "me", text: said ? `${t.say}: ${said}` : t.say });
+  log.push({
+    kind: "ai", tool: k, vals, cmds,
+    text: `I'll run:${cmds.map((c) => `<code class="cmd-hint">${hl(c)}</code>`).join("")}<button type="button" class="btn btn--small btn--go" data-ai-run>Yes, run it</button>`,
+  });
+  renderLesson();
+  save();
+}
+/* solved: the words that are yours now, or that it comes back */
+function wonHtml(id: string): string {
+  const s = skills[id], words = SOLVES[id].proves;
+  if (!aided) return words.length ? `<p class="won">${UI.earned}${words.map((x) => `<b>${esc(x)}</b>`).join("")}</p>` : "";
+  return s?.due != null && !review ? `<p class="won is-back">${UI.back}</p>` : "";
+}
+function wireSolve(root: HTMLElement) {
+  root.querySelectorAll<HTMLButtonElement>("[data-tool]").forEach((b) => b.addEventListener("click", () => {
+    const k = b.dataset.tool!, t = TOOLS[k];
+    if (!t.fields) return runTool(k, {});
+    openTool = openTool === k ? null : k;
+    toolVals = {};
+    renderLesson();
+    root.querySelector<HTMLElement>(openTool ? "[data-tool-text], .kit__panel .chip" : `[data-tool="${k}"]`)?.focus({ preventScroll: true });
+    if (openTool) root.querySelector(".kit__panel")?.scrollIntoView({ block: "nearest", behavior: prefersReduced ? "auto" : "smooth" });
+  }));
+  root.querySelectorAll<HTMLButtonElement>("[data-tool-pick]").forEach((b) => b.addEventListener("click", () =>
+    runTool(openTool!, { [TOOLS[openTool!].fields![0].key]: b.dataset.toolPick! })));
+  root.querySelectorAll<HTMLInputElement>("[data-tool-text]").forEach((i) => {
+    i.addEventListener("input", () => { toolVals[i.dataset.toolText!] = i.value; });
+    i.addEventListener("keydown", (e) => { if (e.key === "Enter" && i.tagName === "INPUT") { e.preventDefault(); root.querySelector<HTMLButtonElement>("[data-tool-go]")?.click(); } });
+  });
+  root.querySelectorAll<HTMLButtonElement>("[data-tool-set]").forEach((b) => b.addEventListener("click", () => {
+    toolVals[b.dataset.toolSet!] = b.dataset.v!;
+    root.querySelectorAll(`[data-tool-set="${b.dataset.toolSet}"]`).forEach((x) => x.setAttribute("aria-checked", String(x === b)));
+    const need = TOOLS[openTool!].fields!.filter((f) => !f.max);
+    root.querySelector<HTMLButtonElement>("[data-tool-go]")!.disabled = need.some((f) => toolVals[f.key] === undefined);
+  }));
+  root.querySelector("[data-tool-go]")?.addEventListener("click", () => runTool(openTool!, Object.fromEntries(Object.entries(toolVals).map(([k, v]) => [k, v.replace(/\s*\n\s*/g, " ")]))));
+  root.querySelectorAll<HTMLButtonElement>("[data-desk-pick]").forEach((b) => b.addEventListener("click", () => { termDesk = Number(b.dataset.deskPick); openTool = null; renderLesson(); }));
+  root.querySelector("[data-hint]")?.addEventListener("click", () => { hinted = aided = true; renderLesson(); save(); });
+  root.querySelector("[data-show]")?.addEventListener("click", showMe);
+  root.querySelector("[data-restart-scene]")?.addEventListener("click", restartScene);
+  root.querySelectorAll<HTMLButtonElement>("[data-practise]").forEach((b) => b.addEventListener("click", () => practise(b.dataset.practise!)));
 }
 
 const folding = new WeakMap<HTMLDetailsElement, { anim: Animation; opening: boolean }>();
@@ -933,6 +1217,7 @@ function wireLesson() {
     });
     runSteps(a, vals);
   }));
+  wireSolve(root);
   root.querySelector("[data-next]")?.addEventListener("click", next);
   root.querySelector("[data-back]")?.addEventListener("click", back);
   root.querySelector("[data-undo]")?.addEventListener("click", undo);
@@ -945,6 +1230,7 @@ function wireLesson() {
   root.querySelector("[data-restart]")?.addEventListener("click", () => {
     history = [];
     for (const k of Object.keys(choices)) delete choices[k];
+    skills = {};
     goto(0, 0, { replay: true });
   });
   root.querySelectorAll<HTMLButtonElement>("[data-open]").forEach((b) => b.addEventListener("click", () => openEditor("you", Number(b.dataset.desk ?? 0), b.dataset.open!)));
@@ -986,6 +1272,10 @@ function aiRun() {
   const last = [...log].reverse().find((l) => l.kind === "ai" && l.cmds);
   if (last) { last.text = last.text.replace(/<button[^>]*data-ai-run[^>]*>[^<]*<\/button>/, ""); delete last.cmds; }
   let ok = true;
+  if (last?.tool) {
+    const t = TOOLS[last.tool];
+    ok = runSteps({ label: t.label, steps: (x, v) => t.steps(x, v, termDesk) }, last.vals ?? {});
+  }
   for (const a of mine) {
     const v: Record<string, string> = {};
     a.inputs?.forEach((i) => (v[i.key] = valueFor(beat(), beat().acts!.indexOf(a), i, w)));
@@ -996,6 +1286,7 @@ function aiRun() {
   const lines = (err?.text ?? "").split("\n");
   const said = lines.find((l) => /error|rejected|not successful|not mergeable|fatal/i.test(l)) ?? lines[0];
   // a refusal can be the very thing the step is about (a rule, a red check)
+  if (beatDone && beat().solve) return save(); // the card says it already
   log.push({ kind: "ai", text: ok ? "Done. The picture shows what changed." : beat().done(w) ? `That's the answer this step is about: <i>${esc(said)}</i>` : `Git stopped with a message: <i>${esc(said)}</i>` });
   renderLesson();
   save();
@@ -1128,8 +1419,13 @@ function floatPlaces(before: Map<string, DOMRect>) {
   });
 }
 
+let lastProject = "";
 function renderWorld() {
   const heres = hereSpots();
+  // a problem is another project: nothing glides over from the one before
+  const project = `${track.id}:${w.vars.folder ?? ""}:${beat().solve ?? ""}`;
+  if (project !== lastProject) [lastLayout, lastHave, lastLabels, drawn, lastBase].forEach((m) => m.clear());
+  lastProject = project;
   const placeRects = new Map<string, DOMRect>();
   document.querySelectorAll<HTMLElement>("#world .place[data-place]").forEach((p) => placeRects.set(p.dataset.place!, p.getBoundingClientRect()));
   const root = $("#world");
@@ -1139,7 +1435,7 @@ function renderWorld() {
     root.dataset.view = view;
     parts.clear(); // everything cached for the old view is gone from the page
   }
-  setPart(root.querySelector(".world__recap"), track.id === "git" && atRecap() ? mapHtml(true) : "");
+  setPart(root.querySelector(".world__recap"), track.id === "git" && atRecap() && !review ? mapHtml(true) : "");
   const cols = columns();
   const order: Place[] = ["github", "you", "albert"];
   let prev: Element = root.querySelector(".world__tabs")!;
@@ -1226,7 +1522,7 @@ function mapHtml(recap = false): string {
 function headHtml(id: Place): string {
   const r = w.repos[id];
   const title = id === "github" ? "GitHub" : id === "you" ? "Your computer" : "Albert's computer";
-  const sub = id === "github" ? "github.com/you/my-report · the shared copy" : id === "you" ? "your laptop" : "Albert's laptop, at his place";
+  const sub = id === "github" ? `github.com/you/${folderName(w)} · the shared copy` : id === "you" ? "your laptop" : "Albert's laptop, at his place";
   let badge = "";
   if (r && id !== "github") {
     const ab = G.aheadBehind(w, r, r.desks[0]);
@@ -1244,14 +1540,20 @@ function headHtml(id: Place): string {
 /* the main file as it is in this folder right now; lines you changed since the
  * last saved version are marked, so you can see what a commit will hold */
 function peekHtml(d: G.Desk | null, r: G.Repo | null): string {
-  const text = d ? d.work[MAIN_FILE] : w.folder?.[MAIN_FILE];
-  if (text === undefined) return "";
-  const base = d && r ? G.treeOf(w, G.headId(r, d))[MAIN_FILE] : text;
-  const diff = base === undefined ? text.replace(/\n$/, "").split("\n").map((s) => ({ t: "+" as const, s })) : G.lineDiff(base, text);
-  const fresh = base === undefined; // never committed: nothing to compare with yet
-  const lines = diff.filter((l) => l.s.trim() !== "").slice(0, 14);
-  return `<div class="peek" aria-label="${MAIN_FILE} right now"><p class="peek__name">${MAIN_FILE}</p>${lines.map((l) =>
-    `<div class="peek__l ${!fresh && l.t === "+" ? "is-new" : ""} ${!fresh && l.t === "-" ? "is-gone" : ""} ${/^(<<<<<<<|=======|>>>>>>>)/.test(l.s) ? "is-mark" : ""}">${typos(esc(l.s))}</div>`).join("")}</div>`;
+  const was = d && r ? G.treeOf(w, G.headId(r, d)) : {}, now = d ? d.work : w.folder ?? {};
+  const main = mainFile(w);
+  // a problem shows every changed file: reading them is half of it
+  const others = beat().solve && d && r ? Object.keys(now).sort().filter((p) => p !== main && now[p] !== was[p] && was[p] !== undefined) : [];
+  return [main, ...others].map((file) => {
+    const text = now[file];
+    if (text === undefined) return "";
+    const base = d && r ? was[file] : text;
+    const diff = base === undefined ? text.replace(/\n$/, "").split("\n").map((s) => ({ t: "+" as const, s })) : G.lineDiff(base, text);
+    const fresh = base === undefined; // never committed: nothing to compare with yet
+    const lines = diff.filter((l) => l.s.trim() !== "").slice(0, 14);
+    return `<div class="peek" aria-label="${file} right now"><p class="peek__name">${file}</p>${lines.map((l) =>
+      `<div class="peek__l ${!fresh && l.t === "+" ? "is-new" : ""} ${!fresh && l.t === "-" ? "is-gone" : ""} ${/^(<<<<<<<|=======|>>>>>>>)/.test(l.s) ? "is-mark" : ""}">${typos(esc(l.s))}</div>`).join("")}</div>`;
+  }).join("");
 }
 
 /* the lesson's planted typo (and a few classics) get the familiar red squiggle,
@@ -1271,7 +1573,7 @@ function deskHtml(place: "you" | "albert", r: G.Repo | null, i: number): string 
   const files: { path: string; state: G.FileState | "ignored" | "plain" }[] = r && d
     ? [...G.fileStates(w, r, d), ...ignoredFiles(r, d)].sort((a, b) => (a.path < b.path ? -1 : 1))
     : Object.keys(w.folder ?? {}).sort().map((p) => ({ path: p, state: "plain" as const }));
-  const name = d ? d.path.replace("~/", "") : "my-report";
+  const name = d ? d.path.replace("~/", "") : folderName(w);
   const on = d ? (d.detached ? `<span class="desk__on">looking at an old version</span>` : `<span class="desk__on">on <b style="color:${colorOf(d.branch!)}">${esc(d.branch!)}</b></span>`) : "";
   const label = r && r.desks.length > 1 ? `<span class="desk__n">desk ${i + 1}</span>` : "";
   return `<div class="desk">
@@ -1303,7 +1605,7 @@ function prsHtml(): string {
     const baseId = p.state === "merged" ? w.commits[p.mergeCommit!].parents[0] : gh.branches[p.base];
     // what the PR changes: from where the branch split off to its tip
     const base = [...G.ancestors(w, baseId)].filter((id) => G.ancestors(w, headId).has(id)).map((id) => w.commits[id]).sort((a, b) => b.n - a.n)[0];
-    const diff = G.lineDiff(G.treeOf(w, base?.id)[MAIN_FILE], G.treeOf(w, headId)[MAIN_FILE]).filter((l) => l.t !== " ");
+    const diff = G.lineDiff(G.treeOf(w, base?.id)[mainFile(w)], G.treeOf(w, headId)[mainFile(w)]).filter((l) => l.t !== " ");
     const state = p.state === "merged" ? `<span class="pr__state pr__state--merged">Merged</span>` : `<span class="pr__state">Open</span>`;
     if (p.state === "merged" && ci !== PR_CHAPTER) {
       return `<p class="pr pr--line">${state} <b>Pull request #${p.n}, ${esc(p.title)}</b> <span class="pr__meta">${esc(p.head)} → ${esc(p.base)}</span></p>`;
@@ -1311,7 +1613,7 @@ function prsHtml(): string {
     return `<article class="pr">
       <header class="pr__head">${state}<h4>${esc(p.title)} <span>#${p.n}</span></h4>
         <p class="pr__meta">You want to merge <b style="color:${colorOf(p.head)}">${esc(p.head)}</b> into <b style="color:${colorOf(p.base)}">${esc(p.base)}</b></p></header>
-      <div class="pr__diff"><p class="pr__file">${MAIN_FILE}</p>${diff.map((l) => `<div class="dl dl--${l.t === "+" ? "add" : "del"}">${l.t} ${esc(l.s)}</div>`).join("") || `<div class="dl">(no changes)</div>`}</div>
+      <div class="pr__diff"><p class="pr__file">${mainFile(w)}</p>${diff.map((l) => `<div class="dl dl--${l.t === "+" ? "add" : "del"}">${l.t} ${esc(l.s)}</div>`).join("") || `<div class="dl">(no changes)</div>`}</div>
       ${p.comments.map((c) => `<div class="pr__comment"><b>${esc(c.who)}</b> ${esc(c.text)}</div>`).join("")}
       ${p.approved ? `<p class="pr__ok">✓ Toby approved these changes</p>` : ""}
     </article>`;
@@ -1600,7 +1902,8 @@ function glideStrip(id: string, cols: string[], heres: ReturnType<typeof hereSpo
     // labels start from where the glide left them; if a new commit appeared,
     // they hold still while it is drawn and connected, then step onto it
     const from = glided ? hereSpots() : heres;
-    const grew = !!had && [...placeCommits(w.repos[id.split(":")[0]])].some((c) => !had.has(c));
+    const r = w.repos[id.split(":")[0]]; // a problem can begin in a plain folder
+    const grew = !!had && !!r && [...placeCommits(r)].some((c) => !had.has(c));
     host?.classList.remove("is-gliding");
     // labels only slide on the final drawing, never on a lane glide's first frame
     if (!drawStrip(id, cols) && !instant) slideHere(from, id, grew ? 380 : 0);
@@ -2058,7 +2361,7 @@ function renderResolver(text: string, readOnly: boolean, picked = "") {
   box.hidden = false;
   const opt = (key: string, cls: string, label: string, code: string) =>
     `<button type="button" class="pick ${cls} ${picked === key ? "is-picked" : ""}" data-pick="${key}" aria-pressed="${picked === key}"><span>${label}</span><code>${code}</code></button>`;
-  box.innerHTML = `<p class="resolver__k">The same line, changed two ways. Which should the report say?</p>
+  box.innerHTML = `<p class="resolver__k">The same line, changed two ways.</p>
     <div class="resolver__opts">
       ${opt("mine", "", "Your version", esc(m[1].trim()))}
       ${opt("theirs", "pick--friend", "Albert's version", esc(m[2].trim()))}
@@ -2121,6 +2424,9 @@ function switchTrack(t: Track) {
   for (const k of Object.keys(choices)) delete choices[k];
   setTrack(t);
   history = [];
+  skills = {};
+  outer = review = null;
+  openTool = null;
   // the other track's open issue, pull request, run and filters stay behind
   ghState = { tab: "code" };
   if (load(true)) {
@@ -2163,7 +2469,13 @@ function boot() {
   try { savedTrack = localStorage.getItem(TRACK_KEY); } catch { /* private mode */ }
   setTrack(trackById(q.get("t")) ?? (q.has("ch") ? git : trackById(savedTrack) ?? git));
   // your typed choices apply to every rebuilt step, whichever way you arrive
-  try { Object.assign(choices, JSON.parse(localStorage.getItem(keyOf(track)) ?? "{}").choices ?? {}); } catch { /* none saved */ }
+  // and so do the words you've earned
+  try {
+    const kept = JSON.parse(localStorage.getItem(keyOf(track)) ?? "{}");
+    Object.assign(choices, kept.choices ?? {});
+    skills = kept.skills ?? {};
+    seed = kept.seed ?? seed;
+  } catch { /* none saved */ }
   try { mode = (localStorage.getItem(MODE_KEY) as Mode | null) ?? mode; } catch { /* private mode */ }
   if (qm) mode = qm;
   if (q.has("ch")) {
@@ -2192,10 +2504,7 @@ function boot() {
   if (q.has("done")) {
     // dev: finish the current beat the typical way, to screenshot its after state
     const before = w;
-    const done = finishBeat(track, ci, bi);
-    w = done.w;
-    log = done.log;
-    beatDone = true;
+    showDone(ci, bi);
     instant = true; renderAll(); instant = false;
     // the GitHub page turns to what the step changed, as it does in play
     if (track.id !== "git") { ghState = nextGhState(ghState, before, w, beat().ghTab); renderWorld(); }
@@ -2271,6 +2580,12 @@ function boot() {
   });
   $("#lesson").addEventListener("animationend", (e) => (e.target as HTMLElement).classList.remove("shake"));
   $("#deck-btn").addEventListener("click", openDeck);
+  $("#deck-list").addEventListener("click", (e) => {
+    const b = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-practise]");
+    if (!b) return;
+    sheet("#deck").close();
+    practise(b.dataset.practise!);
+  });
   // the GitHub page's tabs, lists and links only change what it shows
   wireGhPage($("#world"), (patch) => {
     ghState = { ...ghState, ...patch };

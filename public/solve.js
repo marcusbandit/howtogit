@@ -778,7 +778,7 @@ function facts(w) {
     const t = themeOf(w), id = head(w);
     return {
         ...Object.fromEntries(Object.entries(t).filter(([, v]) => typeof v === "string")), ...w.vars,
-        secret: SECRET, What: t.what.charAt(0).toUpperCase() + t.what.slice(1),
+        secret: SECRET, extra: t.extra.replace(/^- /, ""), What: t.what.charAt(0).toUpperCase() + t.what.slice(1),
         subject: id ? G.subject(w.commits[id].msg) : "",
     };
 }

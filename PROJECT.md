@@ -37,7 +37,8 @@ section below predates this direction and is superseded by it.
 See README "Source layout". The old command-step lesson (`app.ts`, the
 isomorphic-git backend and the `.git/` explorer) was replaced; it lives in git
 history before the story rebuild PR. `scripts/check-story.mjs` replays every
-beat and fails if one can't be completed; `scripts/shoot.mjs --q "ch=3&b=2"`
+beat and fails if one can't be completed; `scripts/check-solves.mjs` plays every
+problem along its good route and every wrong one (#27); `scripts/shoot.mjs --q "ch=3&b=2"`
 screenshots any beat.
 
 ## History: the first lesson (before the rebuild)
