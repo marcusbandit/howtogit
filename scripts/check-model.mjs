@@ -571,6 +571,12 @@ ok((() => { try { G.readWorkflow("jobs:\n  a:\n    runs-on: x\n    steps:\n     
   eq([notes(), w3.commits[at()].parents.length, at() !== one], [`${before}one\n`, 1, true], "revert undoes a commit with a new one");
   sh(w3, "you", `git restore --source ${start.slice(0, 7)} notes.txt`);
   eq([notes(), d().index["notes.txt"]], [before, `${before}one\n`], "restore --source takes the file from an old version, unstaged");
+  sh(w3, "you", "git restore --source=HEAD --staged --worktree notes.txt");
+  eq([notes(), d().index["notes.txt"]], [`${before}one\n`, `${before}one\n`], "restore takes --source=<version>, --staged and --worktree together");
+  const tip = at();
+  sh(w3, "you", "git reset HEAD~3 notes.txt");
+  eq([at(), d().index["notes.txt"], notes()], [tip, before, `${before}one\n`], "reset <commit> <file> only touches the staged file");
+  sh(w3, "you", "git reset --hard HEAD~1 notes.txt", { fails: true, has: ["Cannot do hard reset with paths"] });
   sh(w3, "you", "git reset --hard HEAD~40", { fails: true, has: ["fatal:"] });
 }
 

@@ -145,7 +145,7 @@ let ghState = { tab: "code" };
 let ghBefore = null;
 function save() {
     try {
-        localStorage.setItem(keyOf(track), JSON.stringify({ w, ci, bi, mode, log, beatDone, choices, outer, review, aided, hinted, skills, seed }));
+        localStorage.setItem(keyOf(track), JSON.stringify({ w, ci, bi, mode, log, beatDone, choices, outer, review, aided, hinted, skills, seed, prior: review?.from === "deck" ? history[history.length - 1] : undefined }));
         localStorage.setItem(TRACK_KEY, track.id);
         localStorage.setItem(MODE_KEY, mode);
     }
@@ -166,6 +166,8 @@ function load(keepMode = false) {
         review = s.review ?? null;
         aided = !!s.aided;
         hinted = !!s.hinted;
+        if (s.prior)
+            history = [s.prior]; // the step you left to practise
         ({ w, ci, bi, log, beatDone } = s);
         Object.assign(choices, s.choices ?? {});
         if (!keepMode)
@@ -235,7 +237,8 @@ const dueNow = () => Object.entries(skills).filter(([, s]) => s.due !== null && 
 /* the problem that earns a word */
 const solveFor = (term) => flat.map((x) => x.beat.solve).find((id) => id && SOLVES[id].proves.includes(term));
 function practise(id) {
-    history.push(snap());
+    if (review?.from !== "deck")
+        history.push(snap()); // from one to the next still ends where you began
     leaveScene();
     goto(ci, bi, { review: { id, from: "deck" } });
 }
@@ -784,7 +787,7 @@ function renderLesson() {
     ${beatDone && lastOfChapter && !more && ch.goal ? `<div class="chapter-done ${fresh ? "is-new" : ""}"><span class="star" aria-hidden="true">★</span><div><b>Chapter ${ci + 1} done</b><p>You can now ${esc(ch.goal)}.</p></div></div>` : ""}
     <div class="lesson__nav">
       <button type="button" class="btn btn--ghost btn--back" data-back ${atStart ? "disabled" : ""}><span aria-hidden="true">←</span> Back</button>
-      ${b.solve ? `<button type="button" class="btn btn--ghost btn--undo" data-restart-scene ${log.length && !beatDone ? "" : "disabled"}><span aria-hidden="true">↶</span> ${UI.restart}</button>`
+      ${b.solve ? `<button type="button" class="btn btn--ghost btn--undo" data-restart-scene ${(log.length || w.vars.typed) && !beatDone ? "" : "disabled"}><span aria-hidden="true">↶</span> ${UI.restart}</button>`
         : `<button type="button" class="btn btn--ghost btn--undo" data-undo ${canUndo() ? "" : "disabled"} title="Take back what you just did in this step, to try it again. This rewinds the lesson; it isn't a git command."><span aria-hidden="true">↶</span> Undo</button>`}
       ${isLast || (atEnd && beatDone) ? `<button type="button" class="btn btn--next" data-restart>Start over</button>` : `
       ${b.solve ? "" : `<span class="step-of">${bi + 1} / ${total}</span>`}
@@ -2611,6 +2614,8 @@ function saveEditor(close) {
         r.desks[edit.desk].work[edit.file] = fixed;
     else if (w.folder)
         w.folder[edit.file] = fixed;
+    if (beat().solve)
+        w.vars.typed = "1"; // something to start over from
     if (close)
         $("#editor").close();
     afterChange();

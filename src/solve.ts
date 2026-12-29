@@ -90,6 +90,14 @@ const myPrs = (w: World) => w.prs.filter((p) => p.author === "You");
 const known = (w: World) => (you(w) ? [...G.known_(w, you(w))] : []);
 /* commits you made in this scene, not the ones it began with */
 const fresh = (w: World) => known(w).filter((id) => w.commits[id].author === "You" && w.commits[id].n > Number(w.vars.startN ?? 0));
+/* the ones that still stand: a revert and the commit it took back cancel out */
+const standing = (w: World) => {
+  const took = fresh(w).map((id) => [id, /^Revert "[\s\S]*This reverts commit ([0-9a-f]+)/.exec(w.commits[id].msg)?.[1]] as const).filter(([, x]) => x);
+  return fresh(w).filter((id) => !took.some(([by, x]) => id === by || id.startsWith(x!)));
+};
+/* the ticket site's new key, in any version of these branches */
+const NEW_KEY = "new-example-key";
+const keyIn = (w: World, tips: (string | undefined)[]) => tips.some((tip) => [...G.ancestors(w, tip)].some((id) => has(G.treeOf(w, id), ".env", NEW_KEY)));
 const reviewed = (p: PR | undefined, state: string) => !!p?.reviews?.some((r) => r.who === "you" && r.state === state);
 const verdict = (p: PR | undefined) => p?.reviews?.filter((r) => r.who === "you" && r.state !== "commented").at(-1);
 const runsOn = (w: World, n: string | undefined) => (w.runs ?? []).filter((r) => r.pr === Number(n));
@@ -214,7 +222,7 @@ export const TOOLS: Record<string, Tool> = {
   },
   revoke: {
     label: "Get a new key from the ticket site", say: "", any: true,
-    steps: () => [(w) => { w.vars.revoked = "1"; if (desk(w).work[".env"] !== undefined) desk(w).work[".env"] = "TICKET_KEY=new-example-key\n"; return "(the ticket site cancels the old key; the new one is in .env)"; }],
+    steps: () => [(w) => { w.vars.revoked = "1"; if (desk(w).work[".env"] !== undefined) desk(w).work[".env"] = `TICKET_KEY=${NEW_KEY}\n`; return "(the ticket site cancels the old key; the new one is in .env)"; }],
   },
 
   issueNew: {
@@ -269,7 +277,7 @@ export const TOOLS: Record<string, Tool> = {
   },
   prMergeHow: {
     label: "Merge pull request", say: "merge a pull request", web: true,
-    fields: [which, { key: "how", label: "How?", options: () => [["merge", "Create a merge commit"], ["squash", "Squash and merge"], ["rebase", "Rebase and merge"]] }],
+    fields: [which, { key: "how", label: "How?", options: () => [["merge", "Create a merge commit"], ["squash", "Squash and merge"]] }],
     steps: (_w, v) => [`gh pr merge ${v.n} --${v.how}`],
   },
   log: {
@@ -522,7 +530,7 @@ export const SOLVES: Record<string, Solve> = {
     tools: [...GIT, ...HUB],
     ghTab: "issues",
     start: (s) => { shared(s); },
-    done: (w) => (w.issues ?? []).some((i) => i.author === "You" && i.state === "open" && i.title.trim().length >= 8 && i.labels.includes("bug") && i.assignees.includes("albert")),
+    done: (w) => (w.issues ?? []).some((i) => i.author === "You" && i.state === "open" && i.labels.includes("bug") && i.assignees.includes("albert")),
     slips: [{ key: "bare", soft: true, when: (w) => (w.issues ?? []).some((i) => i.author === "You") }],
     route: (_w, t) => [`gh issue create --title "${t.key} has the wrong time" --body "It says ${t.old} in ${t.main}, and that's not right." --label bug --assignee albert`],
   },
@@ -743,9 +751,9 @@ export const SOLVES: Record<string, Solve> = {
     start: (s) => { shared(s); delete s.w.repos.albert; s.put(s.t.main, setTime(s.t, s.t.mine)); s.put(s.t.side, addLine(s.t.extra)); },
     done: (w, t) => {
       const h = G.treeOf(w, head(w));
-      return time(h, t) === t.mine && has(h, t.side, t.extraWord) && fresh(w).every((id) => commitTouches(w, id).length === 1);
+      return time(h, t) === t.mine && has(h, t.side, t.extraWord) && standing(w).every((id) => commitTouches(w, id).length === 1);
     },
-    slips: [{ key: "lumped", when: (w) => fresh(w).some((id) => commitTouches(w, id).length > 1) }],
+    slips: [{ key: "lumped", when: (w) => standing(w).some((id) => commitTouches(w, id).length > 1) }],
     route: (_w, t) => [`git add ${t.main}`, `git commit -m "Move ${t.what} to ${t.mine}"`, `git add ${t.side}`, `git commit -m "Add to ${t.side}"`],
   },
   closes: {
@@ -780,9 +788,10 @@ export const SOLVES: Record<string, Solve> = {
       s.run('git commit -m "Add the ticket site"');
       s.run("git push");
     },
-    done: (w) => w.vars.revoked === "1" && online(w)[".env"] === undefined && G.isIgnored(online(w), ".env") && desk(w).work[".env"] !== undefined,
+    done: (w) => w.vars.revoked === "1" && online(w)[".env"] === undefined && G.isIgnored(online(w), ".env") && !keyIn(w, Object.values(gh(w).branches)) && desk(w).work[".env"] !== undefined,
     slips: [
       { key: "deleted", when: (w) => desk(w).work[".env"] === undefined && !desk(w).detached },
+      { key: "again", when: (w) => keyIn(w, [head(w), ...Object.values(you(w).branches), ...Object.values(gh(w).branches)]) },
       { key: "late", soft: true, when: (w) => w.vars.revoked !== "1" && online(w)[".env"] === undefined },
     ],
     route: () => [TOOLS.revoke.steps({} as World, {}, 0)[0], typed(".gitignore", addLine(".env")), "git rm --cached .env", "git add .gitignore", 'git commit -m "Keep .env out of git"', "git push"],
@@ -802,7 +811,7 @@ export const SOLVES: Record<string, Solve> = {
       s.run(`gh pr create --title "Correct ${t.what}" --reviewer you`, "albert");
       w.vars.pr = "1";
     },
-    done: (w) => verdict(pr(w, w.vars.pr))?.state === "approved" && (w.issues ?? []).some((i) => i.author === "You" && i.state === "open" && i.title.trim().length >= 8 && i.labels.length > 0),
+    done: (w) => verdict(pr(w, w.vars.pr))?.state === "approved" && (w.issues ?? []).some((i) => i.author === "You" && i.state === "open" && i.labels.length > 0),
     slips: [
       { key: "block", when: (w) => verdict(pr(w, w.vars.pr))?.state === "changes_requested" },
       { key: "unsorted", soft: true, when: (w) => (w.issues ?? []).some((i) => i.author === "You" && !i.labels.length) },

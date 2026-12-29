@@ -150,6 +150,7 @@ export function explain(cmd: string): Explained | null {
       P("restore", "put a file back the way it was in the last version");
       for (let i = 0; i < rest.length; i++) {
         if (rest[i] === "--source") { P("--source", "a flag: take the file from the version after it, not from the last one"); P(rest[i + 1] ?? "", "that version's ID", "value"); i++; }
+        else if (rest[i].startsWith("--source=")) P(rest[i], "a flag: take the file from this version, not from the last one");
         else P(rest[i], rest[i] === "--staged" ? "a flag: un-stage instead, taking it out of the box but keeping the change" : rest[i] === "." ? "every file" : "the file to put back");
       }
       A("git restore .", "put back every changed file");

@@ -187,6 +187,7 @@ export const TEXT = {
     leak: {
         ask: "The key for the ticket site is in <b>.env</b>, and it went to GitHub yesterday. Make the leaked key worthless, and keep <b>.env</b> out of the repository from now on. The file has to stay on your laptop because the ticket site needs it.",
         slips: {
+            again: "The new key is in a commit now, the way the old one was. A commit that isn't on GitHub yet can still be taken back.",
             late: "Removing the file doesn't erase old versions on GitHub, so the leaked key still works.",
             deleted: "The file is gone from your laptop too, and the ticket site needs it. Start over.",
         },

@@ -229,6 +229,25 @@ async function flow(page) {
     await playSolve({ solve: id, t: 'git' });
     await click(L.querySelector('[data-next]'));
     need(/Chapter 5/.test(L.textContent) && !L.querySelector('.turn'), 'it did not return to the step');`);
+  await page.go("t=git&ch=3&b=2&mode=buttons");
+  await run("practising from a finished step", `
+    const how = await play({ t: 'git', c: 3, b: 2 });
+    need(next(), how);
+    document.querySelector('#deck-btn').click(); await sleep(100);
+    await click(document.querySelector('#deck-list [data-practise]'));`);
+  await page.go("");
+  await run("a reload while practising from a finished step", `
+    const s = JSON.parse(localStorage.getItem('htg-story-2'));
+    await playSolve({ solve: s.review.id, t: 'git' });
+    await click(L.querySelector('[data-next]'));
+    const now = JSON.parse(localStorage.getItem('htg-story-2'));
+    need(!L.querySelector('.turn') && next() && JSON.stringify(now.log) === s.prior.log, 'the finished step was lost');`);
+  await page.go("t=git&ch=2&b=7&mode=buttons");
+  await run("damage done in the editor", `
+    need(L.querySelector('[data-restart-scene]').disabled, 'nothing to start over from yet');
+    const f = [...document.querySelectorAll('.place[data-place=you] [data-file]')][0];
+    await editFile(f, async () => { document.querySelector('#editor-text').value = 'gone'; });
+    need(!L.querySelector('[data-restart-scene]').disabled, 'no way to start over');`);
   await page.go("t=habits&ch=1&b=2&mode=buttons");
   const order = () => page.ev(`return [...document.querySelectorAll('#lesson [data-choose]')].map((x) => x.dataset.choose).join()`);
   const was = await order();

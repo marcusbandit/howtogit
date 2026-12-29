@@ -17,6 +17,7 @@ export function exec(w: G.World, cmd: string, who: Who, desk: number): Result {
   if (name) {
     r.out = r.out.replaceAll("my-report", name);
     for (const x of Object.values(w.repos)) for (const d of x.desks) if (d.path === "~/my-report") d.path = `~/${name}`;
+    if (w.pages?.url) w.pages.url = w.pages.url.replace("my-report", name);
   }
   if (/\[rejected\]/.test(r.out)) w.vars.rejected = "1";
   if (/\[remote rejected\]/.test(r.out)) w.vars.ruleRejected = "1";

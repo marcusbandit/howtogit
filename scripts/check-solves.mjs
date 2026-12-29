@@ -54,6 +54,7 @@ const WRONG = {
   leak: {
     late: () => ["git rm --cached .env", type(".gitignore", add(".env")), "git add .gitignore", 'git commit -m "Keep it out"', "git push"],
     deleted: () => ["git rm .env"],
+    again: () => [tool("revoke", {}), "git add -A", 'git commit -m "New key"'],
   },
   fair: { block: () => ['gh pr review 1 --request-changes --body "Other words please"'], unsorted: () => ['gh issue create --title "The line is out of date" --body ""'] },
 };
@@ -69,9 +70,18 @@ const BACK = {
   "message.vague": (w, t) => ["git reset HEAD~1", `git commit -am "Move the time" -m "Because of the ${t.key}, and ${t.reason}."`],
   "apart.lumped": (w, t) => ["git reset HEAD~1", `git add ${t.main}`, 'git commit -m "Move the time"', `git add ${t.side}`, 'git commit -m "Add a line"'],
   "closes.unlinked": () => ['gh pr edit 2 --body "Closes #1"'],
+  "leak.again": () => ["git reset HEAD~1", type(".gitignore", add(".env")), "git rm --cached .env", "git add .gitignore", 'git commit -m "Keep it out"', "git push"],
   "leak.late": () => [tool("revoke", {})],
   "fair.block": () => ["gh pr review 1 --approve", 'gh issue create --title "The line is out of date" --body "" --label bug'],
 };
+/* routes that must, or must not, count as solved */
+const ALSO = [
+  ["apart", true, "a lumped commit that was reverted", (w, t) => ['git commit -am "Both"', "git revert HEAD", type(t.main, time(t, t.mine)), 'git commit -am "Move the time"', type(t.side, add(t.extra)), 'git commit -am "Add a line"']],
+  ["leak", false, "the new key in the pushed history", () => [tool("revoke", {}), "git add -A", 'git commit -m "New key"', "git push", type(".gitignore", add(".env")), "git rm --cached .env", "git add .gitignore", 'git commit -m "Keep it out"', "git push"]],
+  ["fair", true, "a short title", () => ["gh pr review 1 --approve", 'gh issue create --title "Old" --body "" --label bug']],
+  ["message", true, "an instruction ending in s", (w, t) => [`git commit -am "Suppress the old time" -m "Because ${t.reason}."`]],
+  ["lost", true, "git's own spelling of --source", (w, t) => [`git restore --source=HEAD~2 ${t.main}`, 'git commit -am "Bring the line back"'], true],
+];
 const play = (w, id, moves, name) => {
   for (const m of moves) {
     if (typeof m === "string") exec(w, m, "you", 0); else m(w);
@@ -115,6 +125,16 @@ for (const [id, s] of Object.entries(SOLVES)) for (let v = 0; v < THEMES.length;
       if (way) { play(x, id, way(x, t)); plays++; if (!s.done(x, t)) bad(`${at}: no way back from ${k}, stuck on ${slipOf(id, x)?.key}`); }
     }
   } catch (e) { bad(`${at}: ${e.stack}`); }
+}
+
+for (const [id, want, what, moves] of ALSO) for (let v = 0; v < THEMES.length; v++) {
+  const w = buildScene(id, v), t = themeOf(w);
+  play(w, id, moves(w, t)); plays++;
+  if (!!SOLVES[id].done(w, t) !== want) bad(`${id} (${THEMES[v].folder}): ${what} should ${want ? "" : "not "}solve it`);
+}
+{
+  const w = finishSolve("online", 0).w;
+  if (!w.pages?.url?.includes(THEMES[0].folder)) bad(`online: the page's address is ${w.pages?.url}`);
 }
 
 for (const t of tracks) {

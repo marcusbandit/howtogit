@@ -169,11 +169,14 @@ export function run(w: World, ctx: Ctx, line: string): Result {
       case "restore": {
         const a = [...args];
         const staged = flag(a, "--staged", "-S");
-        const from = take(a, "--source", "-s");
+        const wt = flag(a, "--worktree", "-W") || !staged;
+        const eq = a.findIndex((x) => x.startsWith("--source="));
+        const from = eq >= 0 ? a.splice(eq, 1)[0].slice("--source=".length) : take(a, "--source", "-s");
+        flag(a, "--");
         if (!a.length) throw new G.GitError("fatal: you must specify path(s) to restore");
         // "." means every file git knows about; untracked files are left alone
         const files = a.includes(".") ? Object.keys({ ...d.work, ...d.index }).filter((p) => d.index[p] !== undefined || G.treeOf(w, G.headId(r, d))[p] !== undefined) : a;
-        files.forEach((p) => G.restore(w, r, d, p, staged, from));
+        files.forEach((p) => { if (staged) G.restore(w, r, d, p, true, from); if (wt) G.restore(w, r, d, p, false, from); });
         return { ok: true, out: "" };
       }
       case "switch": {
@@ -229,12 +232,14 @@ export function run(w: World, ctx: Ctx, line: string): Result {
         const how = flag(a, "--soft") ? "soft" : flag(a, "--hard") ? "hard" : "mixed";
         flag(a, "--mixed");
         flag(a, "--");
-        // git reset <file> takes files out of the staging area
-        if (a.length && !G.resolve(w, r, a[0], d)) {
+        // git reset [<commit>] <file> puts the staged file back as it was there; the branch stays
+        const at = a.length > 1 && G.resolve(w, r, a[0], d) ? a.shift()! : undefined;
+        if (a.length && (at !== undefined || !G.resolve(w, r, a[0], d))) {
           if (how !== "mixed") throw new G.GitError(`fatal: Cannot do ${how} reset with paths.`);
-          const missing = a.find((p) => d.work[p] === undefined && d.index[p] === undefined);
+          const then = at === undefined ? {} : G.treeOf(w, G.resolve(w, r, at, d)!);
+          const missing = a.find((p) => d.work[p] === undefined && d.index[p] === undefined && then[p] === undefined);
           if (missing) throw new G.GitError(`fatal: ambiguous argument '${missing}': unknown revision or path not in the working tree.`);
-          a.forEach((p) => G.restore(w, r, d, p, true));
+          a.forEach((p) => { if (at !== undefined && then[p] === undefined) delete d.index[p]; else G.restore(w, r, d, p, true, at); });
           return { ok: true, out: "" };
         }
         return { ok: true, out: G.reset(w, r, d, a[0] ?? "HEAD", how) };

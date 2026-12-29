@@ -177,6 +177,8 @@ export function explain(cmd) {
                     P(rest[i + 1] ?? "", "that version's ID", "value");
                     i++;
                 }
+                else if (rest[i].startsWith("--source="))
+                    P(rest[i], "a flag: take the file from this version, not from the last one");
                 else
                     P(rest[i], rest[i] === "--staged" ? "a flag: un-stage instead, taking it out of the box but keeping the change" : rest[i] === "." ? "every file" : "the file to put back");
             }

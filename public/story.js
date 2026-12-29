@@ -36,7 +36,7 @@ export const subjectOk = (s) => { const t = s.trim(); return t.length >= 6 && t.
 /* written as an instruction: Add, Fix, Move; not Added, Fixes or Moving */
 export const imperative = (s) => {
     const word = (/^(?:\w+(?:\([^)]*\))?!?:\s*)?([a-z]+)/i.exec(s.trim())?.[1] ?? "").toLowerCase();
-    if (/^(bring|string|ring|embed|need|speed|feed|seed|proceed|exceed|shed|process|pass|address|press|discuss|dismiss|focus|compress|guess|miss)$/.test(word))
+    if (/ss$|^(bring|string|ring|ping|embed|need|speed|feed|seed|proceed|exceed|succeed|shed|shred|focus|alias|canvas)$/.test(word))
         return true;
     return !!word && !/(ed|ing|s)$/.test(word) && !/^(i|we|the|a|an|it|was|made|did|went|wrote|put in)$/.test(word);
 };

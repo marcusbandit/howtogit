@@ -17,6 +17,8 @@ export function exec(w, cmd, who, desk) {
             for (const d of x.desks)
                 if (d.path === "~/my-report")
                     d.path = `~/${name}`;
+        if (w.pages?.url)
+            w.pages.url = w.pages.url.replace("my-report", name);
     }
     if (/\[rejected\]/.test(r.out))
         w.vars.rejected = "1";
