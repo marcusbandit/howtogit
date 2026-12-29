@@ -12,6 +12,7 @@
  */
 import * as G from "./model.js";
 import type { World } from "./model.js";
+import { solveBeat } from "./solve.js";
 
 export type Who = "you" | "albert" | "toby";
 export type Step = string | ((w: World) => string | void);
@@ -47,7 +48,8 @@ export interface GhView { tab: GhTab; pr?: number; issue?: number; run?: number 
 
 export interface Beat {
   id: string; // unique within its track
-  kind: "next" | "act" | "edit" | "watch" | "resolve" | "choose";
+  kind: "next" | "act" | "edit" | "watch" | "resolve" | "choose" | "solve";
+  solve?: string; // a problem from solve.ts, played in a project of its own
   say: (w: World) => string;
   desk?: number;
   acts?: Act[];
@@ -89,6 +91,21 @@ export const clean = (w: World, i = 0) => !!you(w) && !G.isDirty(w, you(w), desk
 export const synced = (w: World, b: string) => !!gh(w) && !!you(w)?.branches[b] && gh(w).branches[b] === you(w).branches[b];
 export const firstCommit = (w: World) => [...G.ancestors(w, you(w).branches.main)].map((id) => w.commits[id]).sort((a, b) => a.n - b.n)[0];
 export const changed = (w: World, f = MAIN_FILE, i = 0) => work(w, f, i) !== headTree(w, i)[f];
+
+/* a commit subject that would help someone a month from now */
+const VAGUE = /^(wip|stuff|fix(es|ed)?|asdf+|update[sd]?|changes?|misc|tweaks?|tests?|commit|save[sd]?|done|ok|more|[^a-z]*|[a-z]{1,3})$/i;
+export const subjectOk = (s: string) => { const t = s.trim(); return t.length >= 6 && t.length <= 72 && !VAGUE.test(t); };
+/* written as an instruction: Add, Fix, Move; not Added, Fixes or Moving */
+export const imperative = (s: string) => {
+  const word = (/^(?:\w+(?:\([^)]*\))?!?:\s*)?([a-z]+)/i.exec(s.trim())?.[1] ?? "").toLowerCase();
+  if (/ss$|^(bring|string|ring|ping|embed|need|speed|feed|seed|proceed|exceed|succeed|shed|shred|focus|alias|canvas)$/.test(word)) return true;
+  return !!word && !/(ed|ing|s)$/.test(word) && !/^(i|we|the|a|an|it|was|made|did|went|wrote|put in)$/.test(word);
+};
+/* the files a commit changed */
+export function commitTouches(w: World, id: string): string[] {
+  const a = G.treeOf(w, id), b = G.treeOf(w, w.commits[id].parents[0]);
+  return [...new Set([...Object.keys(a), ...Object.keys(b)])].filter((p) => a[p] !== b[p]);
+}
 
 /* put a line into a file right after the first line matching `after` */
 export function insertAfter(text: string, after: RegExp, line: string): string {
@@ -213,6 +230,7 @@ export const chapters: Chapter[] = [
         done: (w) => count(w, you(w)?.branches.main) >= 2,
         after: () => `Two commits now. notes.txt still says <b>changed</b>: it wasn't staged, so it isn't in that version.`,
       },
+      solveBeat("first"),
     ],
   },
 
@@ -290,6 +308,8 @@ export const chapters: Chapter[] = [
         done: (w) => desk(w)?.branch === "main" && !desk(w).detached,
         after: () => `Back at the newest commit, and HEAD with it. <b>main</b> is the name of this line of commits. More lines are coming.`,
       },
+      solveBeat("cat"),
+      solveBeat("lost"),
     ],
   },
 
@@ -343,6 +363,7 @@ export const chapters: Chapter[] = [
         done: (w) => synced(w, "main"),
         after: () => `The two lines match again. That's the rhythm: save versions as often as you like, push when you want them online.`,
       },
+      solveBeat("send"),
     ],
   },
 
@@ -385,6 +406,8 @@ export const chapters: Chapter[] = [
         after: () => `report.md has Albert's line now, and his commit is on your line with his name on it. <b>Push</b> sends up, <b>pull</b> brings down.`,
         term: ["pull", "Download new versions from GitHub and update your files to match."],
       },
+      solveBeat("laptop"),
+      solveBeat("behind"),
     ],
   },
 
@@ -444,6 +467,7 @@ export const chapters: Chapter[] = [
         done: (w) => desk(w)?.branch === br(w),
         after: () => `The summary is back.`,
       },
+      solveBeat("branch"),
     ],
   },
 
@@ -539,6 +563,7 @@ export const chapters: Chapter[] = [
         done: (w) => desk(w)?.branch === "main" && synced(w, "main"),
         after: () => `Everyone is in sync. That's the loop most people run every day:<br><b>branch</b> → <b>commit</b> → <b>push</b> → <b>pull request</b> → <b>review</b> → <b>merge</b> → <b>pull</b>.`,
       },
+      solveBeat("review"),
     ],
   },
 
@@ -630,6 +655,7 @@ export const chapters: Chapter[] = [
         done: (w) => !desk(w)?.merging && synced(w, "main"),
         after: () => `Both changes are in the history, and so is your decision. Albert gets it on his next pull.`,
       },
+      solveBeat("clash"),
     ],
   },
 
@@ -696,6 +722,7 @@ export const chapters: Chapter[] = [
         done: (w) => synced(w, "quick-fix") && you(w).branches["quick-fix"] !== you(w).branches.main,
         after: () => `The fix is on GitHub, ready for a pull request. Desk one still has the chart work, exactly as you left it.`,
       },
+      solveBeat("desks"),
     ],
   },
 
@@ -725,6 +752,7 @@ export function valueFor(b: Beat, ai: number, inp: { key: string; def: (w: World
 
 /* what the beat looks like when someone "just does it", for replays */
 export function autoBeat(b: Beat, w: World, runCmd: (cmd: string, who: Who, deskI: number) => void, note?: (text: string, who: Who) => void): void {
+  if (b.kind === "solve") return; // plays in its own project: the story's world never sees it
   if (b.kind === "edit") b.edit!.canon(w);
   else if (b.kind === "choose") {
     const right = b.choose!.options.findIndex((o) => o.right);

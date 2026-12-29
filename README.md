@@ -31,6 +31,10 @@ Live: https://howtogit.dev
 - `src/story.ts`: the git track as data: chapters, beats, what each button
   runs, and when a beat counts as done. Its helpers are shared by the others.
 - `src/tracks/*.ts`: the other tracks, one file each.
+- `src/solve.ts`: the problem at the end of every chapter. Each has a project of
+  its own (a city trip or a band night), the tools on the table, what counts as
+  solved, and the wrong moves the page answers. Any route that works counts.
+- `src/solve-text.ts`: what the problems say.
 - `src/engine.ts`: runs commands and replays a track to any beat (no DOM).
 - `src/main.ts`: the page: lesson card, the three modes, the world, the editor.
 - `tsc` compiles `src/` to `public/`, which is committed and served as-is.
@@ -39,6 +43,10 @@ Dev links: `/?ch=7&b=3` opens chapter 7, step 3 (replayed the typical way),
 `&t=github|ci|habits` picks another track (no `t` means git),
 `&mode=command|ai|buttons` picks the mode, `&done=1` shows that step finished.
 
+A git word is met in the step that names it, and earned by solving a problem
+with it, without a wrong move or a hint. A problem that took help comes back
+two chapters later in the other project.
+
 ## Develop
 
 ```sh
@@ -46,8 +54,9 @@ bun install        # one-time: installs typescript + wrangler
 bun run typecheck  # type-check only, emits nothing
 bun run watch      # recompile src -> public on every save
 bun run dev        # compile, then run wrangler dev
-bun run check      # compile, replay every beat, check the type scale
+bun run check      # compile, replay every beat, play every problem right and wrong, check the type scale
 bun run check:ui   # the right-click menu stays normal (needs Chrome and python3 serve.py)
+bun run check:play # play every step in the page, in all three modes (same needs, about 90 s)
 ```
 
 For a quick look without wrangler, serve the folder:

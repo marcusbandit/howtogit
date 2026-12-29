@@ -13,6 +13,7 @@
  * run here is the result of a real push, pull request or merge.
  */
 import * as G from "../model.js";
+import { solveBeat } from "../solve.js";
 import { MAIN_FILE, work, setWork, insertAfter, commitAct, pushAct, pullAct, desk, gh, albert, synced, changed, chose, q } from "../story.js";
 const REPORT = "# Team report\n\nWe tested three ideas this month.\nThe second one worked best.\nNext step: try it with real users.\n\nDeadline: Friday\nThanks to everyone who helped.\n";
 const CHECKS = ".github/workflows/checks.yml";
@@ -171,6 +172,7 @@ export const ci = {
                     done: (w) => chose(w, "red-why"),
                     term: ["check", "The result of one workflow job on a commit: a green tick when it passed, a red X when it failed. Pull requests list their checks."],
                 },
+                solveBeat("guard"),
             ],
         },
         {
@@ -228,6 +230,7 @@ export const ci = {
                     done: (w) => spellPr(w)?.state === "merged",
                     after: () => `The workflow is on main, so every pull request from now on gets checked. A merge is also a push to main, and the check ran there too: see the green tick next to main's newest commit.`,
                 },
+                solveBeat("red"),
             ],
         },
         {
@@ -320,6 +323,7 @@ export const ci = {
                     done: (w) => albertPr(w)?.state === "merged",
                     after: () => `Merged, with a green check and your approval. Red would have meant: not yet.`,
                 },
+                solveBeat("two"),
             ],
         },
         {
@@ -422,6 +426,7 @@ export const ci = {
                     after: () => `Refused. <code>GH013</code> means a rule said no: changes to main must come through a pull request, and the spelling check hasn't run on this commit. Your commit is safe on your laptop; only the push was turned away.`,
                     more: [["Even for me? I own the repository.", "Even for you. This ruleset lets nobody skip it. You can name people who may, but then it only holds when they choose to follow it."]],
                 },
+                solveBeat("lock"),
             ],
         },
         {
@@ -475,6 +480,7 @@ export const ci = {
                     done: (w) => fixPr(w)?.state === "merged" && desk(w)?.branch === "main" && synced(w, "main"),
                     after: () => `Your laptop's main matches GitHub's again.`,
                 },
+                solveBeat("wayin"),
             ],
         },
         {
@@ -557,6 +563,7 @@ export const ci = {
                     say: (w) => `Open the Code tab: the report is live at <b>${esc((w.pages?.url ?? G.PAGES_URL).replace(/^https?:\/\//, "").replace(/\/$/, ""))}</b>. Every merge to main updates it, and nobody has to remember to.`,
                     done: () => true,
                 },
+                solveBeat("online"),
             ],
         },
         {

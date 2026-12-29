@@ -540,8 +540,17 @@ export function commit(w: World, r: Repo, d: Desk, msg: string, author: string, 
   return `[${d.branch ?? "detached HEAD"}${head ? "" : " (root-commit)"} ${short(id)}] ${subject(msg)}\n ${changed} file${changed === 1 ? "" : "s"} changed`;
 }
 
-export function restore(w: World, r: Repo, d: Desk, p: string, staged = false): string {
+export function restore(w: World, r: Repo, d: Desk, p: string, staged = false, source?: string): string {
   const head = treeOf(w, headId(r, d));
+  if (source !== undefined) {
+    // from an older version: only this file changes, and HEAD stays put
+    const id = resolve(w, r, source, d);
+    if (!id) throw new GitError(`fatal: could not resolve ${source}`);
+    const was = treeOf(w, id)[p];
+    if (was === undefined) throw new GitError(`error: pathspec '${p}' did not match any file(s) known to git`);
+    if (staged) d.index[p] = was; else d.work[p] = was;
+    return "";
+  }
   if (staged) {
     if (head[p] === undefined) delete d.index[p];
     else d.index[p] = head[p];
@@ -552,6 +561,47 @@ export function restore(w: World, r: Repo, d: Desk, p: string, staged = false): 
   if (d.index[p] === undefined) throw new GitError(`error: '${p}' was never saved, so there is nothing to go back to`);
   d.work[p] = d.index[p];
   return "";
+}
+
+/* git reset: move the branch (or a detached HEAD) to another commit. --soft
+ * leaves the staging area and your files, --mixed (the default) empties the
+ * staging area, --hard throws away uncommitted changes to tracked files too */
+export function reset(w: World, r: Repo, d: Desk, ref: string, how: "soft" | "mixed" | "hard"): string {
+  const to = resolve(w, r, ref, d);
+  if (!to) throw new GitError(`fatal: ambiguous argument '${ref}': unknown revision or path not in the working tree.`);
+  if (d.merging && how === "soft") throw new GitError("fatal: Cannot do a soft reset in the middle of a merge.");
+  const tree = treeOf(w, to), tracked = { ...treeOf(w, headId(r, d)), ...d.index };
+  if (d.detached) d.detached = to; else r.branches[d.branch!] = to;
+  if (how === "soft") return "";
+  d.merging = null;
+  d.index = { ...tree };
+  if (how === "hard") {
+    for (const p of Object.keys(tracked)) delete d.work[p]; // untracked files are left alone
+    Object.assign(d.work, tree);
+    return `HEAD is now at ${short(to)} ${subject(w.commits[to].msg)}`;
+  }
+  const left = paths(d.work, d.index).filter((p) => d.index[p] !== undefined && d.work[p] !== d.index[p]);
+  return left.length ? `Unstaged changes after reset:\n${left.map((p) => `${d.work[p] === undefined ? "D" : "M"}\t${p}`).join("\n")}` : "";
+}
+
+/* git revert: a new commit that takes back what one old commit changed */
+export function revert(w: World, r: Repo, d: Desk, ref: string, author: string): string {
+  const id = resolve(w, r, ref, d), at = headId(r, d);
+  if (!id || !at) throw new GitError(`fatal: bad revision '${ref}'`);
+  const c = w.commits[id];
+  if (c.parents.length > 1) throw new GitError(`error: commit ${short(id)} is a merge but no -m option was given.\nfatal: revert failed`);
+  if (isDirty(w, r, d)) throw new GitError("error: your local changes would be overwritten by revert.\nhint: commit your changes or stash them to proceed.\nfatal: revert failed");
+  // three-way: from the old commit back to its parent, applied to where you are
+  const { tree, conflicts } = mergeTrees(w, id, at, c.parents[0], ["HEAD", `parent of ${short(id)}`]);
+  if (conflicts.length) throw new GitError(`error: could not revert ${short(id)}... ${subject(c.msg)}\nhint: a later version changed the same lines. Open the file and take the change out by hand.`);
+  if (paths(tree, treeOf(w, at)).every((p) => tree[p] === treeOf(w, at)[p])) throw new GitError("nothing to commit, working tree clean");
+  const work = d.work;
+  const made = newCommit(w, `Revert "${subject(c.msg)}"\n\nThis reverts commit ${short(id)}.`, [at], tree, author);
+  if (d.detached) d.detached = made; else r.branches[d.branch!] = made;
+  const loose = Object.keys(work).filter((p) => d.index[p] === undefined); // untracked files stay
+  d.index = { ...tree };
+  d.work = { ...tree, ...Object.fromEntries(loose.map((p) => [p, work[p]])) };
+  return `[${d.branch ?? "detached HEAD"} ${short(made)}] Revert "${subject(c.msg)}"`;
 }
 
 /* move a desk onto another commit, keeping uncommitted edits git can carry */
@@ -612,6 +662,13 @@ export function switchTo(w: World, r: Repo, d: Desk, name: string, opts: { creat
 
 export function resolve(w: World, r: Repo, ref: string, d?: Desk): string | undefined {
   if (ref === "HEAD" || ref === "@") return d ? headId(r, d) : undefined;
+  // HEAD~1, HEAD^, main~2: so many steps back along the first parents
+  const back = /^(.+?)(~\d*|\^)$/.exec(ref);
+  if (back) {
+    let id = resolve(w, r, back[1], d);
+    for (let n = back[2] === "^" || back[2] === "~" ? 1 : Number(back[2].slice(1)); id && n > 0; n--) id = w.commits[id].parents[0];
+    return id;
+  }
   if (r.branches[ref]) return r.branches[ref];
   if (r.tracking[ref]) return r.tracking[ref];
   if (/^[0-9a-f]{4,}$/i.test(ref)) {

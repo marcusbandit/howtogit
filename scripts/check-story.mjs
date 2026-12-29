@@ -6,7 +6,7 @@ for (const t of tracks) {
   let n = 0;
   try { startWorld(t); } catch (e) { fails++; console.log(`THROWS    ${t.id} start: ${e.message}`); continue; }
   t.chapters.forEach((ch, c) => ch.beats.forEach((b, i) => {
-    if (b.kind === "next") return;
+    if (b.kind === "next" || b.kind === "solve") return; // check-solves.mjs plays the problems
     n++;
     try {
       const w = replayTo(t, c, i + 1);
