@@ -184,11 +184,12 @@ export function run(w, ctx, line) {
             case "restore": {
                 const a = [...args];
                 const staged = flag(a, "--staged", "-S");
+                const from = take(a, "--source", "-s");
                 if (!a.length)
                     throw new G.GitError("fatal: you must specify path(s) to restore");
                 // "." means every file git knows about; untracked files are left alone
                 const files = a.includes(".") ? Object.keys({ ...d.work, ...d.index }).filter((p) => d.index[p] !== undefined || G.treeOf(w, G.headId(r, d))[p] !== undefined) : a;
-                files.forEach((p) => G.restore(w, r, d, p, staged));
+                files.forEach((p) => G.restore(w, r, d, p, staged, from));
                 return { ok: true, out: "" };
             }
             case "switch": {
@@ -208,7 +209,10 @@ export function run(w, ctx, line) {
                 const a = [...args];
                 const dd = a.indexOf("--");
                 if (dd >= 0) {
-                    a.slice(dd + 1).forEach((p) => G.restore(w, r, d, p));
+                    // git checkout <version> -- <file> stages the old file as well
+                    const from = a.slice(0, dd)[0];
+                    a.slice(dd + 1).forEach((p) => { if (from)
+                        G.restore(w, r, d, p, true, from); G.restore(w, r, d, p); });
                     return { ok: true, out: "" };
                 }
                 const create = take(a, "-b");
@@ -250,6 +254,30 @@ export function run(w, ctx, line) {
             }
             case "fetch": return { ok: true, out: G.fetch(w, r) || "(nothing new on GitHub)" };
             case "pull": return { ok: true, out: G.pull(w, r, d, author) };
+            case "reset": {
+                const a = [...args];
+                const how = flag(a, "--soft") ? "soft" : flag(a, "--hard") ? "hard" : "mixed";
+                flag(a, "--mixed");
+                flag(a, "--");
+                // git reset <file> takes files out of the staging area
+                if (a.length && !G.resolve(w, r, a[0], d)) {
+                    if (how !== "mixed")
+                        throw new G.GitError(`fatal: Cannot do ${how} reset with paths.`);
+                    const missing = a.find((p) => d.work[p] === undefined && d.index[p] === undefined);
+                    if (missing)
+                        throw new G.GitError(`fatal: ambiguous argument '${missing}': unknown revision or path not in the working tree.`);
+                    a.forEach((p) => G.restore(w, r, d, p, true));
+                    return { ok: true, out: "" };
+                }
+                return { ok: true, out: G.reset(w, r, d, a[0] ?? "HEAD", how) };
+            }
+            case "revert": {
+                const a = [...args];
+                flag(a, "--no-edit");
+                if (!a[0])
+                    throw new G.GitError("usage: git revert <commit>");
+                return { ok: true, out: G.revert(w, r, d, a[0], author) };
+            }
             case "merge":
                 if (!args[0])
                     throw new G.GitError("usage: git merge <branch>");
@@ -268,7 +296,7 @@ export function run(w, ctx, line) {
             }
             case "help":
             case "--help":
-                return { ok: true, out: "Commands in this lesson: init, status, add, rm, commit, log, diff, restore, switch, branch, remote, push, pull, fetch, merge, clone, worktree" };
+                return { ok: true, out: "Commands in this lesson: init, status, add, rm, commit, log, diff, restore, reset, revert, switch, branch, remote, push, pull, fetch, merge, clone, worktree" };
             default:
                 return { ok: false, out: `git: '${sub}' is not a git command this lesson knows. See 'git help'.` };
         }

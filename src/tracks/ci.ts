@@ -15,6 +15,7 @@
 import * as G from "../model.js";
 import type { World, PR, Run } from "../model.js";
 import type { Track } from "../tracks.js";
+import { solveBeat } from "../solve.js";
 import type { Act, GhView } from "../story.js";
 import { MAIN_FILE, work, setWork, insertAfter, commitAct, pushAct, pullAct, desk, gh, albert, synced, changed, chose, q } from "../story.js";
 
@@ -184,6 +185,7 @@ export const ci: Track = {
           done: (w) => chose(w, "red-why"),
           term: ["check", "The result of one workflow job on a commit: a green tick when it passed, a red X when it failed. Pull requests list their checks."],
         },
+        solveBeat("guard"),
       ],
     },
 
@@ -242,6 +244,7 @@ export const ci: Track = {
           done: (w) => spellPr(w)?.state === "merged",
           after: () => `The workflow is on main, so every pull request from now on gets checked. A merge is also a push to main, and the check ran there too: see the green tick next to main's newest commit.`,
         },
+        solveBeat("red"),
       ],
     },
 
@@ -335,6 +338,7 @@ export const ci: Track = {
           done: (w) => albertPr(w)?.state === "merged",
           after: () => `Merged, with a green check and your approval. Red would have meant: not yet.`,
         },
+        solveBeat("two"),
       ],
     },
 
@@ -438,6 +442,7 @@ export const ci: Track = {
           after: () => `Refused. <code>GH013</code> means a rule said no: changes to main must come through a pull request, and the spelling check hasn't run on this commit. Your commit is safe on your laptop; only the push was turned away.`,
           more: [["Even for me? I own the repository.", "Even for you. This ruleset lets nobody skip it. You can name people who may, but then it only holds when they choose to follow it."]],
         },
+        solveBeat("lock"),
       ],
     },
 
@@ -492,6 +497,7 @@ export const ci: Track = {
           done: (w) => fixPr(w)?.state === "merged" && desk(w)?.branch === "main" && synced(w, "main"),
           after: () => `Your laptop's main matches GitHub's again.`,
         },
+        solveBeat("wayin"),
       ],
     },
 
@@ -575,6 +581,7 @@ export const ci: Track = {
           say: (w) => `Open the Code tab: the report is live at <b>${esc((w.pages?.url ?? G.PAGES_URL).replace(/^https?:\/\//, "").replace(/\/$/, ""))}</b>. Every merge to main updates it, and nobody has to remember to.`,
           done: () => true,
         },
+        solveBeat("online"),
       ],
     },
 

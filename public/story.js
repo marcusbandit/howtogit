@@ -11,6 +11,7 @@
  * is finished when the world looks right (`done`), however you got there.
  */
 import * as G from "./model.js";
+import { solveBeat } from "./solve.js";
 /* ------------------------------------------------------------- helpers */
 /* exported for the other tracks (src/tracks/*.ts) */
 export const MAIN_FILE = "report.md";
@@ -29,6 +30,21 @@ export const clean = (w, i = 0) => !!you(w) && !G.isDirty(w, you(w), desk(w, i))
 export const synced = (w, b) => !!gh(w) && !!you(w)?.branches[b] && gh(w).branches[b] === you(w).branches[b];
 export const firstCommit = (w) => [...G.ancestors(w, you(w).branches.main)].map((id) => w.commits[id]).sort((a, b) => a.n - b.n)[0];
 export const changed = (w, f = MAIN_FILE, i = 0) => work(w, f, i) !== headTree(w, i)[f];
+/* a commit subject that would help someone a month from now */
+const VAGUE = /^(wip|stuff|fix(es|ed)?|asdf+|update[sd]?|changes?|misc|tweaks?|tests?|commit|save[sd]?|done|ok|more|[^a-z]*|[a-z]{1,3})$/i;
+export const subjectOk = (s) => { const t = s.trim(); return t.length >= 6 && t.length <= 72 && !VAGUE.test(t); };
+/* written as an instruction: Add, Fix, Move; not Added, Fixes or Moving */
+export const imperative = (s) => {
+    const word = (/^(?:\w+(?:\([^)]*\))?!?:\s*)?([a-z]+)/i.exec(s.trim())?.[1] ?? "").toLowerCase();
+    if (/^(bring|string|ring|embed|need|speed|feed|seed|proceed|exceed|shed|process|pass|address|press|discuss|dismiss|focus|compress|guess|miss)$/.test(word))
+        return true;
+    return !!word && !/(ed|ing|s)$/.test(word) && !/^(i|we|the|a|an|it|was|made|did|went|wrote|put in)$/.test(word);
+};
+/* the files a commit changed */
+export function commitTouches(w, id) {
+    const a = G.treeOf(w, id), b = G.treeOf(w, w.commits[id].parents[0]);
+    return [...new Set([...Object.keys(a), ...Object.keys(b)])].filter((p) => a[p] !== b[p]);
+}
 /* put a line into a file right after the first line matching `after` */
 export function insertAfter(text, after, line) {
     const lines = text.split("\n");
@@ -150,6 +166,7 @@ export const chapters = [
                 done: (w) => count(w, you(w)?.branches.main) >= 2,
                 after: () => `Two commits now. notes.txt still says <b>changed</b>: it wasn't staged, so it isn't in that version.`,
             },
+            solveBeat("first"),
         ],
     },
     {
@@ -227,6 +244,8 @@ export const chapters = [
                 done: (w) => desk(w)?.branch === "main" && !desk(w).detached,
                 after: () => `Back at the newest commit, and HEAD with it. <b>main</b> is the name of this line of commits. More lines are coming.`,
             },
+            solveBeat("cat"),
+            solveBeat("lost"),
         ],
     },
     {
@@ -279,6 +298,7 @@ export const chapters = [
                 done: (w) => synced(w, "main"),
                 after: () => `The two lines match again. That's the rhythm: save versions as often as you like, push when you want them online.`,
             },
+            solveBeat("send"),
         ],
     },
     {
@@ -320,6 +340,8 @@ export const chapters = [
                 after: () => `report.md has Albert's line now, and his commit is on your line with his name on it. <b>Push</b> sends up, <b>pull</b> brings down.`,
                 term: ["pull", "Download new versions from GitHub and update your files to match."],
             },
+            solveBeat("laptop"),
+            solveBeat("behind"),
         ],
     },
     {
@@ -378,6 +400,7 @@ export const chapters = [
                 done: (w) => desk(w)?.branch === br(w),
                 after: () => `The summary is back.`,
             },
+            solveBeat("branch"),
         ],
     },
     {
@@ -472,6 +495,7 @@ export const chapters = [
                 done: (w) => desk(w)?.branch === "main" && synced(w, "main"),
                 after: () => `Everyone is in sync. That's the loop most people run every day:<br><b>branch</b> → <b>commit</b> → <b>push</b> → <b>pull request</b> → <b>review</b> → <b>merge</b> → <b>pull</b>.`,
             },
+            solveBeat("review"),
         ],
     },
     {
@@ -562,6 +586,7 @@ export const chapters = [
                 done: (w) => !desk(w)?.merging && synced(w, "main"),
                 after: () => `Both changes are in the history, and so is your decision. Albert gets it on his next pull.`,
             },
+            solveBeat("clash"),
         ],
     },
     {
@@ -627,6 +652,7 @@ export const chapters = [
                 done: (w) => synced(w, "quick-fix") && you(w).branches["quick-fix"] !== you(w).branches.main,
                 after: () => `The fix is on GitHub, ready for a pull request. Desk one still has the chart work, exactly as you left it.`,
             },
+            solveBeat("desks"),
         ],
     },
     {
@@ -653,6 +679,8 @@ export function valueFor(b, ai, inp, w) {
 }
 /* what the beat looks like when someone "just does it", for replays */
 export function autoBeat(b, w, runCmd, note) {
+    if (b.kind === "solve")
+        return; // plays in its own project: the story's world never sees it
     if (b.kind === "edit")
         b.edit.canon(w);
     else if (b.kind === "choose") {

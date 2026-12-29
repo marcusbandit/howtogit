@@ -15,6 +15,7 @@
 import * as G from "../model.js";
 import type { World, Issue, PR } from "../model.js";
 import type { Track } from "../tracks.js";
+import { solveBeat } from "../solve.js";
 import { MAIN_FILE, work, setWork, insertAfter, commitAct, pushAct, pullAct, desk, synced, changed, chose, you, gh, albert, br, q } from "../story.js";
 
 const REPORT = "# Team report\n\nWe tested three ideas this month.\nThe second one worked best.\nNext step: try it with real users.\n\nDeadline: Friday\nThanks to everyone who helped.\n";
@@ -176,6 +177,7 @@ export const github: Track = {
           done: (w) => !!bug(w)?.comments.some((c) => c.who === "Albert"),
           after: () => `The talk about the bug stays with the bug. Months from now, anyone can read what was wrong, who fixed it and why.`,
         },
+        solveBeat("report"),
       ],
     },
 
@@ -256,6 +258,7 @@ export const github: Track = {
           term: ["reviewer", "Someone asked to read a pull request and approve it or ask for changes. The assignee does the work; the reviewer checks it."],
           more: [["Could I ask while opening it?", "Yes: <code>gh pr create --reviewer toby</code>."]],
         },
+        solveBeat("draft"),
       ],
     },
 
@@ -379,6 +382,7 @@ export const github: Track = {
           after: () => `Albert's pull request is approved, with your words on it. On a team, everyone asks for reviews and everyone gives them.`,
           more: [["Can I read it in the terminal?", "<code>gh pr diff 5</code> prints the change. <code>gh pr checkout 5</code> puts the branch on your laptop, so you can try it."]],
         },
+        solveBeat("reviewing"),
       ],
     },
 
@@ -453,6 +457,7 @@ export const github: Track = {
           after: () => `Your laptop matches GitHub: main has one commit per pull request, and the finished branch is gone.`,
           more: [["Deleting a branch by hand", "<code>-d</code> only deletes a branch git can see is merged. After a squash, main has a new commit with the same change, so git often can't tell. <code>-D</code> deletes it anyway."]],
         },
+        solveBeat("tidy"),
       ],
     },
 

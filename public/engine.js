@@ -3,10 +3,21 @@
 import * as G from "./model.js";
 import { run } from "./cli.js";
 import { autoBeat } from "./story.js";
+import { buildScene, react, SOLVES, themeOf } from "./solve.js";
 export const authorOf = (who) => (who === "albert" ? "Albert" : who === "toby" ? "Toby" : "You");
 export function exec(w, cmd, who, desk) {
     // Toby has no computer: his repo is never there, so only gh works for him
-    const r = run(w, { repo: who, desk, author: authorOf(who) }, cmd);
+    // the model knows one project, my-report. A problem plays in another, so its
+    // name is swapped on the way in and out
+    const name = w.vars.folder;
+    const r = run(w, { repo: who, desk, author: authorOf(who) }, name ? cmd.replaceAll(`you/${name}`, "you/my-report") : cmd);
+    if (name) {
+        r.out = r.out.replaceAll("my-report", name);
+        for (const x of Object.values(w.repos))
+            for (const d of x.desks)
+                if (d.path === "~/my-report")
+                    d.path = `~/${name}`;
+    }
     if (/\[rejected\]/.test(r.out))
         w.vars.rejected = "1";
     if (/\[remote rejected\]/.test(r.out))
@@ -84,6 +95,28 @@ export function finishBeat(t, ci, bi) {
         if (r.out)
             log.push({ kind: r.ok ? "out" : "err", text: r.out, who });
     }, (text, who) => log.push({ kind: "note", text, who }));
+    return { w, log };
+}
+/* a problem played the good way, in a fresh copy of its project */
+export function finishSolve(id, variant) {
+    const w = buildScene(id, variant);
+    const log = [];
+    let desk = 0;
+    for (const s of SOLVES[id].route(w, themeOf(w))) {
+        if (typeof s !== "string") {
+            const n = s(w);
+            if (n)
+                log.push({ kind: "note", text: n, who: "you" });
+            continue;
+        }
+        log.push({ kind: "cmd", text: s, who: "you" });
+        const r = exec(w, s, "you", desk);
+        if (r.desk !== undefined)
+            desk = r.desk;
+        if (r.out)
+            log.push({ kind: r.ok ? "out" : "err", text: r.out, who: "you" });
+        react(id, w, (text, who) => log.push({ kind: "cmd", text, who }));
+    }
     return { w, log };
 }
 //# sourceMappingURL=engine.js.map

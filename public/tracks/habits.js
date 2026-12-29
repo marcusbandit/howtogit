@@ -13,7 +13,8 @@
  * (Toby's). The steps look numbers up in the world instead of assuming them.
  */
 import * as G from "../model.js";
-import { MAIN_FILE, work, setWork, insertAfter, commitAct, pullAct, desk, you, gh, head, headTree, changed, clean, synced, chose, q, } from "../story.js";
+import { solveBeat } from "../solve.js";
+import { MAIN_FILE, work, setWork, insertAfter, commitAct, pullAct, desk, you, gh, head, headTree, changed, clean, synced, chose, q, subjectOk, } from "../story.js";
 const REPORT = "# Team report\n\nWe tested three ideas this month.\nThe second one worked best.\nNext step: try it with real users.\n\nDeadline: Thursday\nThanks to everyone who helpd.\n";
 const OLD_LINK = "Survey: https://survey.example.com/old";
 const NEW_LINK = "Survey: https://survey.example.com/may";
@@ -37,8 +38,6 @@ function touched(w, id) {
 }
 const lines = (s) => s.split("\n");
 /* ------------------------------------------------------------ messages */
-const VAGUE = /^(wip|stuff|fix(es|ed)?|asdf+|update[sd]?|changes?|misc|tweaks?|tests?|commit|save[sd]?|done|ok|more|[^a-z]*|[a-z]{1,3})$/i;
-const subjectOk = (s) => { const t = s.trim(); return t.length >= 6 && t.length <= 72 && !VAGUE.test(t); };
 const headMsg = (w) => { const id = head(w); return id ? w.commits[id].msg : ""; };
 /* a commit you just made in this track: yours, and not on GitHub's main */
 const mine = (w, id = head(w)) => !!id && w.commits[id].author === "You" && !G.ancestors(w, gh(w)?.branches.main).has(id);
@@ -206,6 +205,7 @@ export const habits = {
                         return `The one-line history will show <code>${esc(subject)}</code>, and that's enough to find it. ${body ? "Open the commit and the why is right under it." : "No body this time, which is fine when the subject says it all."}`;
                     },
                 },
+                solveBeat("message"),
             ],
         },
         {
@@ -282,6 +282,7 @@ export const habits = {
                     done: (w) => chose(w, "why-small"),
                     more: [["Two changes in the same file?", "<code>git add -p</code> goes through a file piece by piece and asks which pieces to stage. Editors like VS Code let you select lines and stage just those."]],
                 },
+                solveBeat("apart"),
             ],
         },
         {
@@ -417,6 +418,7 @@ export const habits = {
                         ["Not ready for review yet?", "<code>gh pr create --draft</code> opens it as a <b>draft</b>: people can see it, and it says it isn't ready. <code>gh pr ready</code> marks it ready later."],
                     ],
                 },
+                solveBeat("closes"),
             ],
         },
         {
@@ -500,6 +502,7 @@ export const habits = {
                         ["Does GitHub help?", "GitHub's <b>secret scanning</b> knows many kinds of keys and can block a push that contains one. Don't count on it: it doesn't know every kind. It's on for public repositories; private ones need a paid add-on."],
                     ],
                 },
+                solveBeat("leak"),
             ],
         },
         {
@@ -617,6 +620,7 @@ export const habits = {
                     after: (w) => `Approved. Albert can merge it, and issue #${myIssue(w)?.n} closes itself when he does.`,
                     more: [["Comment, approve or request changes?", "<b>Comment</b>: thoughts, no verdict. <b>Approve</b>: good to go in. <b>Request changes</b>: something must change before it merges, so say exactly what."]],
                 },
+                solveBeat("fair"),
             ],
         },
         {
